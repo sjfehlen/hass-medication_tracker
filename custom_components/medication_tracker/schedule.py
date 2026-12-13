@@ -414,13 +414,48 @@ def adherence_stats(
     }
 
 
-def prn_status(med: MedicationEntry, now: datetime) -> dict[str, Any]:
-    """Limits for as-needed medications: doses in the last 24 h and when the next is allowed."""
+def recent_slots(
+    med: MedicationEntry, now: datetime, days: int = 30
+) -> list[dict[str, Any]]:
+    """Every scheduled slot of the last ``days`` local days (today included).
+
+    Lets the panel open any day of the adherence grid and log its missed doses
+    afterwards at their scheduled times.
+    """
+    today = _local_date(now)
+    first_day = today - timedelta(days=days - 1)
+    return [
+        slot.as_dict()
+        for slot in slot_outcomes(
+            med, _day_start(first_day), _day_start(today + timedelta(days=1)), now
+        )
+    ]
+
+
+def _counts_for(record: DoseRecord, person: str | None) -> bool:
+    """Whether a dose counts toward ``person``'s as-needed limits.
+
+    Doses without a person (the button entity, records from before people were
+    tracked) could be anyone's, so they count for everybody.
+    """
+    return person is None or record.taken_by in (None, person)
+
+
+def prn_status(
+    med: MedicationEntry, now: datetime, person: str | None = None
+) -> dict[str, Any]:
+    """Limits for as-needed medications: doses in the last 24 h and when the next is allowed.
+
+    With ``person`` the limits only count that person's doses (plus unattributed ones).
+    """
     window_start = now - timedelta(hours=24)
-    taken = sorted(
-        record.timestamp
+    doses = [
+        record
         for record in med.dose_history
-        if record.taken and window_start < record.timestamp <= now
+        if record.taken and record.timestamp <= now and _counts_for(record, person)
+    ]
+    taken = sorted(
+        record.timestamp for record in doses if window_start < record.timestamp
     )
     max_doses = med.data.max_doses_per_day
     min_gap = med.data.min_hours_between
@@ -432,7 +467,7 @@ def prn_status(med: MedicationEntry, now: datetime) -> dict[str, Any]:
         if remaining == 0 and taken:
             candidates.append(taken[len(taken) - int(max_doses)] + timedelta(hours=24))
 
-    last = med.last_taken
+    last = max((record.timestamp for record in doses), default=None)
     if min_gap and last is not None:
         allowed_after_gap = last + timedelta(hours=float(min_gap))
         if allowed_after_gap > now:
@@ -447,3 +482,44 @@ def prn_status(med: MedicationEntry, now: datetime) -> dict[str, Any]:
         "next_allowed": next_allowed,
         "can_take": next_allowed is None,
     }
+
+
+def prn_people(
+    med: MedicationEntry, now: datetime, people: list[str]
+) -> list[dict[str, Any]]:
+    """Per-person use of an as-needed medication and each person's own limits.
+
+    ``people`` come first in the given order, followed by anyone else who took
+    a dose in the last 30 days (a guest, a person since removed).
+    """
+    order = list(people)
+    month_ago = now - timedelta(days=30)
+    for record in med.dose_history:
+        if (
+            record.taken_by
+            and record.taken_by not in order
+            and month_ago < record.timestamp <= now
+        ):
+            order.append(record.taken_by)
+
+    summary = []
+    for person in order:
+        own = [
+            record.timestamp
+            for record in med.dose_history
+            if record.taken and record.taken_by == person and record.timestamp <= now
+        ]
+        status = prn_status(med, now, person)
+        summary.append(
+            {
+                "person": person,
+                "taken_24h": sum(1 for t in own if t > now - timedelta(hours=24)),
+                "taken_7d": sum(1 for t in own if t > now - timedelta(days=7)),
+                "taken_30d": sum(1 for t in own if t > now - timedelta(days=30)),
+                "last_taken": max(own, default=None),
+                "remaining": status["remaining"],
+                "next_allowed": status["next_allowed"],
+                "can_take": status["can_take"],
+            }
+        )
+    return summary

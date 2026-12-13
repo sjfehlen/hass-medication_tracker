@@ -17,6 +17,7 @@ from .const import (
     ATTR_DATETIME,
     ATTR_MEDICATION_ID,
     ATTR_REFILL_AMOUNT,
+    ATTR_TAKEN_BY,
     ATTR_TIMESTAMP,
     CONF_CURRENT_SUPPLY,
     CONF_DOSAGE,
@@ -57,6 +58,7 @@ TAKE_MEDICATION_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_MEDICATION_ID): cv.string,
         vol.Optional(ATTR_DATETIME): cv.datetime,
+        vol.Optional(ATTR_TAKEN_BY): vol.All(cv.entity_id, cv.entity_domain("person")),
     }
 )
 
@@ -179,7 +181,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         # Find the coordinator for this medication
         coordinator = _get_coordinator_for_medication(hass, medication_id)
         if coordinator:
-            await coordinator.async_take_medication(medication_id, taken_at)
+            await coordinator.async_take_medication(
+                medication_id, taken_at, call.data.get(ATTR_TAKEN_BY)
+            )
         else:
             _LOGGER.error("Medication %s not found", medication_id)
 

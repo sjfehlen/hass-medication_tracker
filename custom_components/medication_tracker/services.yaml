@@ -14,6 +14,13 @@ take_medication:
       required: false
       selector:
         datetime:
+    taken_by:
+      name: Taken By
+      description: The person who took the dose (optional). As-needed limits are then counted per person.
+      required: false
+      selector:
+        entity:
+          domain: person
 
 skip_medication:
   name: Skip Medication

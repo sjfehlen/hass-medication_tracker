@@ -20,7 +20,13 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, FREQUENCY_AS_NEEDED
 from .coordinator import MedicationCoordinator
 from .models import MedicationEntry
-from .schedule import adherence_stats, prn_status, todays_slots
+from .schedule import (
+    adherence_stats,
+    prn_people,
+    prn_status,
+    recent_slots,
+    todays_slots,
+)
 
 SIGNAL_UPDATED = f"{DOMAIN}_updated"
 HISTORY_DAYS = 90
@@ -42,8 +48,13 @@ def _local_date(value: date | datetime | None) -> str | None:
     return value.isoformat()
 
 
-def medication_payload(medication: MedicationEntry, now: datetime) -> dict[str, Any]:
-    """Everything the panel shows for one medication."""
+def medication_payload(
+    medication: MedicationEntry, now: datetime, people: list[str] | None = None
+) -> dict[str, Any]:
+    """Everything the panel shows for one medication.
+
+    ``people`` are the person entity IDs to summarise as-needed use for.
+    """
     data = medication.data
     stats_30 = adherence_stats(medication, now, days=30)
     stats_7 = adherence_stats(medication, now, days=7)
@@ -53,6 +64,14 @@ def medication_payload(medication: MedicationEntry, now: datetime) -> dict[str, 
     if data.frequency == FREQUENCY_AS_NEEDED:
         prn = prn_status(medication, now)
         prn["next_allowed"] = _iso(prn["next_allowed"])
+        prn["people"] = [
+            {
+                **person,
+                "last_taken": _iso(person["last_taken"]),
+                "next_allowed": _iso(person["next_allowed"]),
+            }
+            for person in prn_people(medication, now, people or [])
+        ]
 
     days_remaining = medication.days_of_supply_remaining
     return {
@@ -87,6 +106,8 @@ def medication_payload(medication: MedicationEntry, now: datetime) -> dict[str, 
         },
         "prn": prn,
         "today": [slot.as_dict() for slot in todays_slots(medication, now)],
+        # Every slot of the 30-day grid, so missed doses can be logged afterwards
+        "slots": recent_slots(medication, now, days=30),
         "stats": {
             "rate_7d": stats_7["rate"],
             "rate_30d": stats_30["rate"],
@@ -101,6 +122,7 @@ def medication_payload(medication: MedicationEntry, now: datetime) -> dict[str, 
                 "timestamp": record.timestamp.isoformat(),
                 "taken": record.taken,
                 "notes": record.notes,
+                "taken_by": record.taken_by,
             }
             for record in reversed(medication.dose_history)
             if record.timestamp >= history_cutoff
@@ -115,8 +137,24 @@ def _coordinator(hass: HomeAssistant) -> MedicationCoordinator | None:
     return None
 
 
-def build_snapshot(hass: HomeAssistant) -> dict[str, Any]:
-    """The full panel state."""
+def _people(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Home Assistant's person entities, by name."""
+    return sorted(
+        (
+            {
+                "entity_id": state.entity_id,
+                "name": state.attributes.get("friendly_name") or state.entity_id,
+                "user_id": state.attributes.get("user_id"),
+                "picture": state.attributes.get("entity_picture"),
+            }
+            for state in hass.states.async_all("person")
+        ),
+        key=lambda person: person["name"].lower(),
+    )
+
+
+def build_snapshot(hass: HomeAssistant, user_id: str | None = None) -> dict[str, Any]:
+    """The full panel state; ``me`` is the person linked to ``user_id``."""
     coordinator = _coordinator(hass)
     now = dt_util.now()
     if coordinator is None or not coordinator.data:
@@ -127,15 +165,24 @@ def build_snapshot(hass: HomeAssistant) -> dict[str, Any]:
         key=lambda medication: medication.data.name.lower(),
     )
     reminders = getattr(coordinator, "reminders", None)
+    people = _people(hass)
+    person_ids = [person["entity_id"] for person in people]
+    me = next(
+        (p["entity_id"] for p in people if user_id and p["user_id"] == user_id), None
+    )
     return {
         "loaded": True,
         "now": now.isoformat(),
+        "people": [
+            {key: p[key] for key in ("entity_id", "name", "picture")} for p in people
+        ],
+        "me": me,
         "reminders": {
             "enabled": bool(reminders and reminders.enabled),
             "targets": list(reminders.targets) if reminders else [],
             "config_entry_id": coordinator.config_entry.entry_id,
         },
-        "medications": [medication_payload(m, now) for m in medications],
+        "medications": [medication_payload(m, now, person_ids) for m in medications],
     }
 
 
@@ -151,7 +198,10 @@ def ws_subscribe(
     @callback
     def forward() -> None:
         connection.send_message(
-            websocket_api.event_message(msg["id"], build_snapshot(hass))
+            websocket_api.event_message(
+                msg["id"],
+                build_snapshot(hass, connection.user.id if connection.user else None),
+            )
         )
 
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(

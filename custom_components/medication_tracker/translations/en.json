@@ -44,6 +44,10 @@
         "datetime": {
           "name": "Date & Time",
           "description": "When the medication was taken (optional - defaults to now)."
+        },
+        "taken_by": {
+          "name": "Taken By",
+          "description": "The person who took the dose (optional). As-needed limits are then counted per person."
         }
       }
     },

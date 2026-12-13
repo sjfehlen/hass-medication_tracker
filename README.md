@@ -154,7 +154,7 @@ The integration includes a dedicated web panel accessible at `/medication_tracke
 ### Panel Features:
 - **Today**: a timeline of today's doses grouped into morning, afternoon, evening and night, with Take, Skip and Undo on each dose, a progress ring, refill alerts, and as-needed medications with their limits
 - **Medications**: a card per medication with its schedule, next dose, supply bar and adherence, plus Edit, History (log or delete past doses) and Refill
-- **Insights**: 7- and 30-day adherence, streaks, and a 30-day calendar strip per medication; as-needed medications show how often they were taken
+- **Insights**: 7- and 30-day adherence, streaks, and a 30-day calendar strip per medication. Tap a day in the strip to log its missed doses as taken or skipped. As-needed medications show how often they were taken, and by whom
 - **Live updates**: the panel listens to the integration directly, so changes show up instantly
 - Follows your Home Assistant theme, including dark mode, and works on phones
 
@@ -183,6 +183,8 @@ Go to **Settings → Devices & services → Medication Tracker → Configure** a
 | `weekly` | Once a week on the weekday of the start date |
 | `monthly` | Once a month on the day of the start date (clamped to the end of short months) |
 | `as_needed` | No schedule. Optional `max_doses_per_day` (rolling 24 hours) and `min_hours_between` limits |
+
+**Who took it (as-needed):** for shared medications like cold medicine, the panel shows a chip for each Home Assistant person, defaulting to the person linked to the logged-in user. Each dose records who took it, and the limits are counted per person. A dose with no person recorded (for example from the Take button entity) counts toward everyone's limits, to stay on the safe side.
 
 Doses are matched to their scheduled slot, so a late dose counts for the slot it belongs to and a missed slot stays missed. Missed doses appear on the calendar.
 
@@ -246,12 +248,15 @@ Mark a medication as taken.
 
 **Parameters:**
 - `medication_id`: ID of the medication
+- `datetime` (optional): when it was taken, for logging a dose afterwards. Defaults to now
+- `taken_by` (optional): the person who took it, for example `person.sam`. As-needed limits are then counted per person
 
 ### `medication_tracker.skip_medication`
 Mark a medication as skipped.
 
 **Parameters:**
 - `medication_id`: ID of the medication
+- `datetime` (optional): when it was skipped. Defaults to now
 
 ### `medication_tracker.add_medication`
 Add a new medication to track.

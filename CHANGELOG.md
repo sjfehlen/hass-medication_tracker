@@ -1,3 +1,10 @@
+v1.6.0
+- FEATURE: Log missed doses afterwards: tap any day in the Insights 30-day strip to mark its missed doses as taken or skipped at their scheduled time
+- FEATURE: Track who took an as-needed medication. The panel picks from your Home Assistant people (defaulting to whoever is logged in), and take_medication accepts an optional taken_by person
+- FEATURE: As-needed limits now apply per person, so one person's dose doesn't block someone else. Doses with no person recorded still count for everyone
+- FEATURE: Insights show each person's as-needed use over 24 hours, 7 days and 30 days, and their last dose
+- BUGFIX: Undo after logging a dose for an earlier time now removes that dose, not the newest one
+
 v1.5.0
 - FEATURE: Redesigned panel with Today, Medications and Insights tabs, live updates, dark mode and a phone layout
 - FEATURE: Phone reminders with Take / Skip / Snooze buttons, repeats, and automatic clearing (set up under Configure)

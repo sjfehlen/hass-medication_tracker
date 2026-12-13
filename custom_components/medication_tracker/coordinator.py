@@ -206,9 +206,12 @@ class MedicationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entity_registry.async_remove(entity_id)
 
     async def async_take_medication(
-        self, medication_id: str, taken_at: datetime | None = None
+        self,
+        medication_id: str,
+        taken_at: datetime | None = None,
+        taken_by: str | None = None,
     ) -> bool:
-        """Mark a medication as taken."""
+        """Mark a medication as taken, optionally by a person (person.x)."""
         if medication_id not in self._medications:
             return False
 
@@ -219,7 +222,7 @@ class MedicationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Check if supply was low BEFORE taking (for event firing)
         was_low_supply = medication.is_low_supply
 
-        medication.record_dose_taken(taken_at)
+        medication.record_dose_taken(taken_at, taken_by=taken_by)
         if taken_at < dt_util.now() - BACKFILL_THRESHOLD:
             # A dose logged for an earlier time: recompute the schedule from now
             medication.reset_schedule()

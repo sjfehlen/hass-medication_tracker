@@ -558,6 +558,24 @@ class TestMedicationDataSerialization:
         )
         assert restored.taken is True
         assert restored.notes == "Test notes"
+        assert restored.taken_by is None
+
+    def test_dose_record_taken_by(self) -> None:
+        """Who took a dose survives a save and reload; old records have no one."""
+        timestamp = dt_util.as_local(datetime(2025, 8, 7, 9, 15))
+        record = DoseRecord(timestamp=timestamp, taken=True, taken_by="person.sam")
+        assert DoseRecord.from_dict(record.to_dict()).taken_by == "person.sam"
+        legacy = {"timestamp": timestamp.isoformat(), "taken": True}
+        assert DoseRecord.from_dict(legacy).taken_by is None
+
+    def test_record_dose_taken_by(self) -> None:
+        """record_dose_taken stores the person."""
+        med = MedicationEntry(
+            "med", MedicationData(name="Cold", dosage="1", frequency="as_needed")
+        )
+        when = dt_util.as_local(datetime(2025, 8, 7, 9, 15))
+        med.record_dose_taken(when, taken_by="person.kenzi")
+        assert med.dose_history[-1].taken_by == "person.kenzi"
 
     def test_medication_entry_serialization(self) -> None:
         """Test MedicationEntry serialization and deserialization."""

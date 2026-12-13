@@ -153,3 +153,84 @@ async def test_options_flow(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     assert entry.options["notify_targets"] == ["mobile_app_phone"]
     assert _coordinator(hass).reminders.enabled
+
+
+async def test_taken_by_and_people_in_panel_feed(
+    hass: HomeAssistant, hass_ws_client, hass_admin_user, freezer
+) -> None:
+    """As-needed doses record who took them; the panel gets people and per-person limits."""
+    hass.states.async_set(
+        "person.sam", "home", {"friendly_name": "Sam", "user_id": hass_admin_user.id}
+    )
+    hass.states.async_set("person.kenzi", "home", {"friendly_name": "Kenzi"})
+    client = await hass_ws_client(hass)
+    freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 9, 0, tzinfo=dt_util.get_default_time_zone())))
+    await _setup(hass)
+    med_id = await _add(
+        hass, name="Cold", frequency="as_needed", times=[], min_hours_between=4
+    )
+
+    await hass.services.async_call(
+        DOMAIN,
+        "take_medication",
+        {"medication_id": med_id, "taken_by": "person.kenzi"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert _coordinator(hass).get_medication(med_id).dose_history[-1].taken_by == "person.kenzi"
+
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/subscribe"})
+    assert (await client.receive_json())["success"]
+    snapshot = (await client.receive_json())["event"]
+    assert snapshot["me"] == "person.sam"
+    assert {p["entity_id"]: p["name"] for p in snapshot["people"]} == {
+        "person.sam": "Sam",
+        "person.kenzi": "Kenzi",
+    }
+    med = snapshot["medications"][0]
+    assert med["history"][0]["taken_by"] == "person.kenzi"
+    people = {p["person"]: p for p in med["prn"]["people"]}
+    assert people["person.kenzi"]["can_take"] is False
+    assert people["person.kenzi"]["taken_24h"] == 1
+    assert people["person.sam"]["can_take"] is True
+
+
+async def test_taken_by_must_be_a_person(hass: HomeAssistant) -> None:
+    import voluptuous as vol
+
+    await _setup(hass)
+    med_id = await _add(hass, name="Cold", frequency="as_needed", times=[])
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "take_medication",
+            {"medication_id": med_id, "taken_by": "light.kitchen"},
+            blocking=True,
+        )
+
+
+async def test_panel_feed_lists_recent_slots(hass: HomeAssistant, hass_ws_client, freezer) -> None:
+    """The 30-day grid can open any day and log its missed doses at their scheduled time."""
+    client = await hass_ws_client(hass)
+    tz = dt_util.get_default_time_zone()
+    freezer.move_to(dt_util.as_utc(datetime(2026, 3, 1, 7, 0, tzinfo=tz)))
+    await _setup(hass)
+    med_id = await _add(hass, start_date="2026-03-01")
+    freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 12, 0, tzinfo=tz)))
+
+    missed = datetime(2026, 3, 2, 8, 0, tzinfo=tz)
+    await hass.services.async_call(
+        DOMAIN,
+        "take_medication",
+        {"medication_id": med_id, "datetime": missed.isoformat()},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/subscribe"})
+    assert (await client.receive_json())["success"]
+    med = (await client.receive_json())["event"]["medications"][0]
+    by_time = {s["scheduled"]: s["status"] for s in med["slots"]}
+    assert by_time[datetime(2026, 3, 1, 8, 0, tzinfo=tz).isoformat()] == "missed"
+    assert by_time[missed.isoformat()] == "taken"
+    assert by_time[datetime(2026, 3, 3, 8, 0, tzinfo=tz).isoformat()] == "overdue"

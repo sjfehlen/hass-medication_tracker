@@ -141,14 +141,19 @@ class DoseRecord:
     timestamp: datetime
     taken: bool
     notes: str = ""
+    # Person entity (person.x) who took an as-needed dose; None when unknown
+    taken_by: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
-        return {
+        result: dict[str, Any] = {
             "timestamp": self.timestamp.isoformat(),
             "taken": self.taken,
             "notes": self.notes,
         }
+        if self.taken_by:
+            result["taken_by"] = self.taken_by
+        return result
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DoseRecord:
@@ -163,6 +168,7 @@ class DoseRecord:
             timestamp=timestamp,
             taken=data["taken"],
             notes=data.get("notes", ""),
+            taken_by=data.get("taken_by") or None,
         )
 
 
@@ -219,9 +225,13 @@ class MedicationEntry:
 
         return entry
 
-    def record_dose_taken(self, timestamp: datetime, notes: str = "") -> None:
-        """Record that a dose was taken."""
-        record = DoseRecord(timestamp=timestamp, taken=True, notes=notes)
+    def record_dose_taken(
+        self, timestamp: datetime, notes: str = "", taken_by: str | None = None
+    ) -> None:
+        """Record that a dose was taken (optionally by whom)."""
+        record = DoseRecord(
+            timestamp=timestamp, taken=True, notes=notes, taken_by=taken_by
+        )
         self.dose_history.append(record)
         # Keep history in time order so backfilled doses don't become "latest"
         self.dose_history.sort(key=lambda dose: dose.timestamp)

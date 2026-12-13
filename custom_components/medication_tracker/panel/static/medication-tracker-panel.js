@@ -77,6 +77,7 @@ class MedicationTrackerPanel extends LitElement {
       _formErrors: { state: true },
       _toast: { state: true },
       _busy: { state: true },
+      _prnPerson: { state: true },
     };
   }
 
@@ -90,6 +91,7 @@ class MedicationTrackerPanel extends LitElement {
     this._formErrors = {};
     this._toast = null;
     this._busy = false;
+    this._prnPerson = {};
     this._unsub = null;
     this._connection = null;
     this._clock = null;
@@ -153,6 +155,38 @@ class MedicationTrackerPanel extends LitElement {
 
   _med(id) {
     return this._meds.find((m) => m.id === id);
+  }
+
+  get _people() {
+    return this._data?.people || [];
+  }
+
+  _personName(entityId) {
+    if (!entityId) return "";
+    const person = this._people.find((p) => p.entity_id === entityId);
+    if (person) return person.name;
+    const slug = entityId.split(".").pop().replace(/_/g, " ");
+    return slug.charAt(0).toUpperCase() + slug.slice(1);
+  }
+
+  // Who an as-needed dose is being logged for: the last pick, else the
+  // person linked to this Home Assistant user, else the first person.
+  _selectedPerson(med) {
+    const picked = this._prnPerson[med.id];
+    if (picked) return picked;
+    return this._data?.me || this._people[0]?.entity_id || null;
+  }
+
+  _pickPerson(med, entityId) {
+    this._prnPerson = { ...this._prnPerson, [med.id]: entityId };
+  }
+
+  _personStatus(med, entityId) {
+    return med.prn?.people?.find((p) => p.person === entityId) || null;
+  }
+
+  _sameMoment(a, b) {
+    return new Date(a).getTime() === new Date(b).getTime();
   }
 
   get _tz() {
@@ -281,22 +315,35 @@ class MedicationTrackerPanel extends LitElement {
     this._toastTimer = setTimeout(() => (this._toast = null), undo ? 7000 : 4000);
   }
 
-  async _take(med, when) {
+  async _take(med, when, takenBy) {
     const data = { medication_id: med.id };
     if (when) data.datetime = when;
+    if (takenBy) data.taken_by = takenBy;
+    const who = takenBy ? ` for ${this._personName(takenBy)}` : "";
     const ok = await this._call("take_medication", data, {
-      message: `${med.name} marked as taken`,
-      undo: () => this._undoLatest(med.id),
+      message: when
+        ? `${med.name} logged as taken at ${this._dateTime(when)}${who}`
+        : `${med.name} marked as taken${who}`,
+      undo: () => (when ? this._undoAt(med.id, when) : this._undoLatest(med.id)),
     });
     return ok;
   }
 
-  async _skip(med) {
-    await this._call(
-      "skip_medication",
-      { medication_id: med.id },
-      { message: `${med.name} skipped`, undo: () => this._undoLatest(med.id) }
-    );
+  async _skip(med, when) {
+    const data = { medication_id: med.id };
+    if (when) data.datetime = when;
+    await this._call("skip_medication", data, {
+      message: when ? `${med.name} logged as skipped at ${this._dateTime(when)}` : `${med.name} skipped`,
+      undo: () => (when ? this._undoAt(med.id, when) : this._undoLatest(med.id)),
+    });
+  }
+
+  // Undo a dose logged for an earlier time: it isn't necessarily the newest record
+  async _undoAt(medId, when) {
+    this._toast = null;
+    const rec = this._med(medId)?.history?.find((r) => this._sameMoment(r.timestamp, when));
+    if (!rec) return;
+    await this._call("delete_dose", { medication_id: medId, timestamp: rec.timestamp }, { message: "Undone" });
   }
 
   async _undoLatest(medId) {
@@ -312,18 +359,21 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   async _takePrn(med) {
-    if (med.prn && !med.prn.can_take) {
-      const until = med.prn.next_allowed ? ` until ${this._time(med.prn.next_allowed)}` : "";
+    const person = this._selectedPerson(med);
+    const limits = (person && this._personStatus(med, person)) || med.prn;
+    if (limits && !limits.can_take) {
+      const until = limits.next_allowed ? ` until ${this._time(limits.next_allowed)}` : "";
+      const who = person ? `${this._personName(person)}'s` : "Your";
       this._confirm({
         title: `Take ${med.name} anyway?`,
-        text: `Your limit says to wait${until}. Only take it if you're sure.`,
+        text: `${who} limit says to wait${until}. Only take it if you're sure.`,
         action: "Take anyway",
         danger: true,
-        run: () => this._take(med),
+        run: () => this._take(med, undefined, person),
       });
       return;
     }
-    await this._take(med);
+    await this._take(med, undefined, person);
   }
 
   _confirm(options) {
@@ -573,11 +623,16 @@ class MedicationTrackerPanel extends LitElement {
 
   _renderPrn(med) {
     const prn = med.prn || {};
+    const person = this._selectedPerson(med);
+    const own = person ? this._personStatus(med, person) : null;
+    const limits = own || prn;
+    const taken24 = own ? own.taken_24h : prn.taken_24h;
+    const last = own ? own.last_taken : med.last_taken;
     const parts = [];
-    if (prn.max_doses_per_day) parts.push(`${prn.taken_24h} of ${prn.max_doses_per_day} in 24 h`);
-    else if (prn.taken_24h) parts.push(`${prn.taken_24h} in the last 24 h`);
-    if (med.last_taken) parts.push(`last ${this._dateTime(med.last_taken)}`);
-    const blocked = prn.can_take === false;
+    if (prn.max_doses_per_day) parts.push(`${taken24} of ${prn.max_doses_per_day} in 24 h`);
+    else if (taken24) parts.push(`${taken24} in the last 24 h`);
+    if (last) parts.push(`last ${this._dateTime(last)}`);
+    const blocked = limits.can_take === false;
     return html`<div class="card dose prn ${blocked ? "blocked" : ""}">
       <div class="dose-time">
         <ha-icon icon="mdi:pill"></ha-icon>
@@ -585,15 +640,29 @@ class MedicationTrackerPanel extends LitElement {
       <div class="dose-body">
         <div class="dose-name">${med.name}</div>
         <div class="dose-detail">${med.dosage}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>
-        ${blocked && prn.next_allowed
-          ? html`<div class="dose-notes warn">Next dose allowed at ${this._time(prn.next_allowed)}</div>`
+        ${blocked && limits.next_allowed
+          ? html`<div class="dose-notes warn">${person ? `${this._personName(person)}'s next` : "Next"} dose allowed at ${this._time(limits.next_allowed)}</div>`
           : nothing}
+        ${this._renderPersonPicker(med, person)}
       </div>
       <div class="dose-actions">
         <button class="btn ${blocked ? "" : "primary"}" ?disabled=${this._busy} @click=${() => this._takePrn(med)}>
           <ha-icon icon="mdi:check"></ha-icon><span>Take</span>
         </button>
       </div>
+    </div>`;
+  }
+
+  _renderPersonPicker(med, selected) {
+    if (!this._people.length) return nothing;
+    return html`<div class="segmented small people" role="group" aria-label="Who is taking it">
+      ${this._people.map(
+        (p) => html`<button
+          class=${p.entity_id === selected ? "selected" : ""}
+          aria-pressed=${p.entity_id === selected ? "true" : "false"}
+          @click=${() => this._pickPerson(med, p.entity_id)}
+        >${p.name}</button>`
+      )}
     </div>`;
   }
 
@@ -732,18 +801,27 @@ class MedicationTrackerPanel extends LitElement {
         <div class="insight-rate">${s.rate_30d == null ? "—" : `${Math.round(s.rate_30d)}%`}</div>
       </div>
       <div class="strip">
-        ${s.daily.map(
-          (day) => html`<i
-            class="cell ${this._cellClass(day)}"
-            title="${this._date(day.date)}: ${day.expected ? `${day.taken}/${day.expected} taken${day.missed ? `, ${day.missed} missed` : ""}${day.skipped ? `, ${day.skipped} skipped` : ""}` : "nothing due"}"
-          ></i>`
-        )}
+        ${s.daily.map((day) => {
+          const label = `${this._date(day.date)}: ${day.expected ? `${day.taken}/${day.expected} taken${day.missed ? `, ${day.missed} missed` : ""}${day.skipped ? `, ${day.skipped} skipped` : ""}` : "nothing due"}`;
+          return day.expected
+            ? html`<i
+                class="cell clickable ${this._cellClass(day)}"
+                role="button"
+                tabindex="0"
+                title=${label}
+                aria-label=${label}
+                @click=${() => this._openDay(med, day.date)}
+                @keydown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), this._openDay(med, day.date))}
+              ></i>`
+            : html`<i class="cell none" title=${label}></i>`;
+        })}
       </div>
       <div class="insight-foot">
         <span>7 days: <strong>${s.rate_7d == null ? "—" : `${Math.round(s.rate_7d)}%`}</strong></span>
         <span>🔥 <strong>${s.streak ?? 0}</strong> day streak</span>
         <span>${s.taken_30d} taken · ${s.skipped_30d} skipped · ${s.missed_30d} missed</span>
       </div>
+      ${s.missed_30d ? html`<div class="insight-hint">Tap a day to log doses you missed.</div>` : nothing}
     </div>`;
   }
 
@@ -757,11 +835,28 @@ class MedicationTrackerPanel extends LitElement {
           <div class="med-dosage">${this._plural(total, "dose")} in 30 days</div>
         </div>
       </div>
+      ${this._renderPrnPeople(med)}
       <div class="bars">
         ${med.stats.daily.map(
           (d) => html`<i style="height:${d.taken ? Math.max(12, (d.taken / max) * 100) : 4}%" class=${d.taken ? "" : "zero"} title="${this._date(d.date)}: ${d.taken}"></i>`
         )}
       </div>
+    </div>`;
+  }
+
+  _renderPrnPeople(med) {
+    const people = (med.prn?.people || []).filter((p) => p.taken_30d);
+    if (!people.length) return nothing;
+    return html`<div class="people-table">
+      ${people.map(
+        (p) => html`<div class="people-row">
+          <span class="people-name">${this._personName(p.person)}</span>
+          <span>${p.taken_24h} <small>24 h</small></span>
+          <span>${p.taken_7d} <small>7 d</small></span>
+          <span>${p.taken_30d} <small>30 d</small></span>
+          <span class="muted">${p.last_taken ? `last ${this._dateTime(p.last_taken)}` : ""}</span>
+        </div>`
+      )}
     </div>`;
   }
 
@@ -775,6 +870,7 @@ class MedicationTrackerPanel extends LitElement {
     else if (d.type === "history") body = this._renderHistory();
     else if (d.type === "refill") body = this._renderRefill();
     else if (d.type === "confirm") body = this._renderConfirm();
+    else if (d.type === "day") body = this._renderDay();
     return html`<div class="scrim" @click=${(e) => e.target === e.currentTarget && this._closeDialog()}>
       <div class="dialog ${d.type}" role="dialog" aria-modal="true">${body}</div>
     </div>`;
@@ -1073,17 +1169,25 @@ class MedicationTrackerPanel extends LitElement {
     const now = new Date();
     now.setSeconds(0, 0);
     const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    this._dialog = { type: "history", id: med.id, when: local, taken: true };
+    this._dialog = {
+      type: "history",
+      id: med.id,
+      when: local,
+      taken: true,
+      person: med.frequency === "as_needed" ? this._selectedPerson(med) : null,
+    };
   }
 
   async _logPast() {
     const d = this._dialog;
     const med = this._med(d.id);
     if (!med || !d.when) return;
-    await this._call(d.taken ? "take_medication" : "skip_medication", {
-      medication_id: med.id,
-      datetime: new Date(d.when).toISOString(),
-    }, { message: `Logged ${d.taken ? "dose" : "skip"} for ${this._dateTime(new Date(d.when))}` });
+    const data = { medication_id: med.id, datetime: new Date(d.when).toISOString() };
+    if (d.taken && d.person) data.taken_by = d.person;
+    const who = d.taken && d.person ? ` (${this._personName(d.person)})` : "";
+    await this._call(d.taken ? "take_medication" : "skip_medication", data, {
+      message: `Logged ${d.taken ? "dose" : "skip"} for ${this._dateTime(new Date(d.when))}${who}`,
+    });
   }
 
   _renderHistory() {
@@ -1108,6 +1212,16 @@ class MedicationTrackerPanel extends LitElement {
             </div>
             <button class="btn primary" ?disabled=${this._busy || !d.when} @click=${() => this._logPast()}>Log</button>
           </div>
+          ${med.frequency === "as_needed" && d.taken && this._people.length
+            ? html`<div class="log-row">
+                <span class="muted">Taken by</span>
+                <div class="segmented small people">
+                  ${this._people.map(
+                    (p) => html`<button class=${d.person === p.entity_id ? "selected" : ""} @click=${() => (this._dialog = { ...d, person: p.entity_id })}>${p.name}</button>`
+                  )}
+                </div>
+              </div>`
+            : nothing}
         </div>
         ${days.size
           ? [...days.entries()].map(
@@ -1117,7 +1231,7 @@ class MedicationTrackerPanel extends LitElement {
                   (rec) => html`<div class="history-row">
                     <ha-icon class=${rec.taken ? "ok" : "skip"} icon=${rec.taken ? "mdi:check-circle" : "mdi:debug-step-over"}></ha-icon>
                     <span class="history-time">${this._time(rec.timestamp)}</span>
-                    <span class="history-kind">${rec.taken ? "Taken" : "Skipped"}${rec.notes ? ` · ${rec.notes}` : ""}</span>
+                    <span class="history-kind">${rec.taken ? "Taken" : "Skipped"}${rec.taken_by ? ` · ${this._personName(rec.taken_by)}` : ""}${rec.notes ? ` · ${rec.notes}` : ""}</span>
                     <button class="icon-btn small" title="Delete record" ?disabled=${this._busy} @click=${() => this._confirmDeleteRecord(med, rec)}>
                       <ha-icon icon="mdi:delete-outline"></ha-icon>
                     </button>
@@ -1126,6 +1240,50 @@ class MedicationTrackerPanel extends LitElement {
               </div>`
             )
           : html`<p class="muted">No doses in the last 90 days.</p>`}
+      </div>`;
+  }
+
+  // Day (from the 30-day grid) ------------------------------------------------
+
+  _openDay(med, date) {
+    this._dialog = { type: "day", id: med.id, date };
+  }
+
+  _renderDay() {
+    const d = this._dialog;
+    const med = this._med(d.id);
+    if (!med) return html`${this._dialogHeader("Day")}<div class="dialog-body"><p>This medication no longer exists.</p></div>`;
+    const slots = (med.slots || []).filter((slot) => this._dayKey(slot.scheduled) === d.date);
+    return html`${this._dialogHeader(`${med.name} · ${this._date(d.date)}`)}
+      <div class="dialog-body">
+        ${slots.length
+          ? slots.map((slot) => {
+              const done = slot.status === "taken" || slot.status === "skipped";
+              const open = slot.status === "missed" || slot.status === "overdue" || slot.status === "due";
+              return html`<div class="day-row status-${slot.status}">
+                <span class="history-time">${this._time(slot.scheduled)}</span>
+                <span class="chip ${slot.status}">${SLOT_LABELS[slot.status] || slot.status}</span>
+                <span class="day-detail muted">
+                  ${done && !this._sameMoment(slot.record_timestamp, slot.scheduled)
+                    ? `at ${this._time(slot.record_timestamp)}`
+                    : ""}
+                </span>
+                <span class="day-actions">
+                  ${open
+                    ? html`<button class="btn text" ?disabled=${this._busy} @click=${() => this._skip(med, slot.scheduled)}>Skipped</button>
+                        <button class="btn primary" ?disabled=${this._busy} @click=${() => this._take(med, slot.scheduled)}>
+                          <ha-icon icon="mdi:check"></ha-icon><span>Taken</span>
+                        </button>`
+                    : done
+                    ? html`<button class="btn text" ?disabled=${this._busy} @click=${() => this._undoRecord(med, slot.record_timestamp)}>
+                        <ha-icon icon="mdi:undo"></ha-icon><span>Undo</span>
+                      </button>`
+                    : nothing}
+                </span>
+              </div>`;
+            })
+          : html`<p class="muted">Nothing was scheduled this day.</p>`}
+        <p class="muted small-print">Doses are logged at their scheduled time. Took one at a different time? Use History.</p>
       </div>`;
   }
 
@@ -2119,6 +2277,63 @@ class MedicationTrackerPanel extends LitElement {
         font-weight: 500;
         color: var(--mt-muted);
         margin-bottom: 4px;
+      }
+      .cell.clickable {
+        cursor: pointer;
+      }
+      .cell.clickable:hover,
+      .cell.clickable:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 1px;
+      }
+      .insight-hint {
+        margin-top: 8px;
+        font-size: 0.85em;
+        color: var(--secondary-text-color);
+      }
+      .segmented.people {
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      .people-table {
+        display: grid;
+        gap: 4px;
+        margin: 4px 0 10px;
+        font-size: 0.9em;
+      }
+      .people-row {
+        display: grid;
+        grid-template-columns: minmax(80px, max-content) repeat(3, 3.6em) 1fr;
+        gap: 12px;
+        align-items: baseline;
+      }
+      .log-row .segmented.people {
+        margin-top: 0;
+      }
+      .log-row > .muted {
+        align-self: center;
+      }
+      .people-name {
+        font-weight: 500;
+      }
+      .people-row small {
+        color: var(--secondary-text-color);
+      }
+      .day-row {
+        display: grid;
+        grid-template-columns: 70px auto 1fr auto;
+        gap: 10px;
+        align-items: center;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
+      }
+      .day-actions {
+        display: flex;
+        gap: 6px;
+      }
+      .small-print {
+        margin-top: 12px;
+        font-size: 0.85em;
       }
       .history-row {
         display: flex;

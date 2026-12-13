@@ -30,7 +30,9 @@ from medication_tracker.schedule import (
     SLOT_TAKEN,
     SLOT_UPCOMING,
     adherence_stats,
+    prn_people,
     prn_status,
+    recent_slots,
     slot_outcomes,
     todays_slots,
 )
@@ -70,9 +72,11 @@ def make(
     return MedicationEntry("med", data)
 
 
-def add(med: MedicationEntry, when: datetime, taken: bool = True) -> None:
+def add(
+    med: MedicationEntry, when: datetime, taken: bool = True, by: str | None = None
+) -> None:
     """Append a dose record without running the legacy status logic."""
-    med.dose_history.append(DoseRecord(timestamp=when, taken=taken))
+    med.dose_history.append(DoseRecord(timestamp=when, taken=taken, taken_by=by))
     med.dose_history.sort(key=lambda r: r.timestamp)
 
 
@@ -256,6 +260,92 @@ class TestAsNeededLimits:
         assert status["can_take"] is True
         assert status["remaining"] is None
         assert status["next_allowed"] is None
+
+
+class TestPerPersonLimits:
+    """As-needed limits apply to each person separately."""
+
+    SAM = "person.sam"
+    KENZI = "person.kenzi"
+
+    def test_one_persons_doses_do_not_block_another(self) -> None:
+        med = make(FREQUENCY_AS_NEEDED, [], max_doses_per_day=2, min_hours_between=4)
+        now = at(2026, 3, 3, 12)
+        add(med, now - timedelta(hours=6), by=self.SAM)
+        add(med, now - timedelta(hours=1), by=self.SAM)
+        sam = prn_status(med, now, self.SAM)
+        assert sam["taken_24h"] == 2
+        assert sam["can_take"] is False
+        assert sam["next_allowed"] == now + timedelta(hours=18)
+        kenzi = prn_status(med, now, self.KENZI)
+        assert kenzi["taken_24h"] == 0
+        assert kenzi["remaining"] == 2
+        assert kenzi["can_take"] is True
+
+    def test_unattributed_doses_count_for_everyone(self) -> None:
+        """A dose with no person (button, old records) could be anyone's: stay safe."""
+        med = make(FREQUENCY_AS_NEEDED, [], min_hours_between=4)
+        now = at(2026, 3, 3, 12)
+        add(med, now - timedelta(hours=1))
+        assert prn_status(med, now, self.KENZI)["next_allowed"] == now + timedelta(hours=3)
+
+    def test_without_person_counts_everything(self) -> None:
+        med = make(FREQUENCY_AS_NEEDED, [], max_doses_per_day=2)
+        now = at(2026, 3, 3, 12)
+        add(med, now - timedelta(hours=2), by=self.SAM)
+        add(med, now - timedelta(hours=1), by=self.KENZI)
+        assert prn_status(med, now)["taken_24h"] == 2
+
+    def test_people_summary(self) -> None:
+        med = make(FREQUENCY_AS_NEEDED, [], min_hours_between=4)
+        now = at(2026, 3, 20, 12)
+        add(med, now - timedelta(days=20), by=self.SAM)
+        add(med, now - timedelta(days=3), by=self.SAM)
+        add(med, now - timedelta(hours=2), by=self.SAM)
+        add(med, now - timedelta(hours=1), by=self.SAM, taken=False)
+        add(med, now - timedelta(days=40), by="person.guest")
+        people = prn_people(med, now, [self.KENZI, self.SAM])
+        assert [p["person"] for p in people] == [self.KENZI, self.SAM]
+        kenzi, sam = people
+        assert (kenzi["taken_24h"], kenzi["taken_7d"], kenzi["taken_30d"]) == (0, 0, 0)
+        assert kenzi["last_taken"] is None
+        assert kenzi["can_take"] is True
+        assert (sam["taken_24h"], sam["taken_7d"], sam["taken_30d"]) == (1, 2, 3)
+        assert sam["last_taken"] == now - timedelta(hours=2)
+        assert sam["can_take"] is False
+
+    def test_people_summary_includes_people_only_in_history(self) -> None:
+        med = make(FREQUENCY_AS_NEEDED, [])
+        now = at(2026, 3, 20, 12)
+        add(med, now - timedelta(days=2), by="person.guest")
+        people = prn_people(med, now, [self.SAM])
+        assert [p["person"] for p in people] == [self.SAM, "person.guest"]
+
+
+class TestRecentSlots:
+    """Every slot of the last N days, for logging missed doses afterwards."""
+
+    def test_lists_each_days_slots_with_outcome(self) -> None:
+        med = make(times=["08:00", "20:00"])
+        add(med, at(2026, 3, 2, 8, 5))
+        slots = recent_slots(med, at(2026, 3, 3, 12), days=2)
+        assert [(s["scheduled"], s["status"]) for s in slots] == [
+            (at(2026, 3, 2, 8).isoformat(), SLOT_TAKEN),
+            (at(2026, 3, 2, 20).isoformat(), SLOT_MISSED),
+            (at(2026, 3, 3, 8).isoformat(), SLOT_OVERDUE),
+            (at(2026, 3, 3, 20).isoformat(), SLOT_UPCOMING),
+        ]
+        assert slots[0]["record_timestamp"] == at(2026, 3, 2, 8, 5).isoformat()
+
+    def test_logging_at_scheduled_time_fills_that_slot(self) -> None:
+        med = make(times=["08:00", "20:00"])
+        add(med, at(2026, 3, 2, 20))
+        slots = recent_slots(med, at(2026, 3, 3, 12), days=2)
+        assert [s["status"] for s in slots[:2]] == [SLOT_MISSED, SLOT_TAKEN]
+
+    def test_as_needed_has_no_slots(self) -> None:
+        med = make(FREQUENCY_AS_NEEDED, [])
+        assert recent_slots(med, at(2026, 3, 3, 12), days=30) == []
 
 
 class TestIntervalStatus:
