@@ -23,6 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}_medications"
 UPDATE_INTERVAL = timedelta(minutes=1)
+BACKFILL_THRESHOLD = timedelta(minutes=5)
 
 
 class MedicationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -217,6 +218,10 @@ class MedicationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         was_low_supply = medication.is_low_supply
 
         medication.record_dose_taken(taken_at)
+        if taken_at < dt_util.now() - BACKFILL_THRESHOLD:
+            # A dose logged for an earlier time: recompute the schedule from now
+            medication.reset_schedule()
+            medication.update_status(dt_util.now())
 
         # Auto-decrement supply if supply tracking is enabled
         if medication.data.supply_tracking_enabled:

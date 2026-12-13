@@ -13,6 +13,8 @@ from .const import (
     EVENT_MEDICATION_STATE_CHANGED,
     FREQUENCY_AS_NEEDED,
     FREQUENCY_DAILY,
+    FREQUENCY_EVERY_N_DAYS,
+    FREQUENCY_EVERY_N_HOURS,
     FREQUENCY_MONTHLY,
     FREQUENCY_WEEKLY,
     STATE_DUE,
@@ -21,6 +23,7 @@ from .const import (
     STATE_SKIPPED,
     STATE_TAKEN,
 )
+from .schedule import interval_status
 
 
 @dataclass
@@ -41,6 +44,14 @@ class MedicationData:
     refill_reminder_threshold: int = 7  # days worth of supply before alerting
     last_refill_date: date | datetime | None = None
     show_refill_on_calendar: bool = False
+    # Interval schedules: every N hours (anchored at the first time) / every N days
+    interval_hours: float | None = None
+    interval_days: int | None = None
+    # As-needed limits: rolling 24 h maximum and minimum gap between doses
+    max_doses_per_day: int | None = None
+    min_hours_between: float | None = None
+    # Phone reminders for this medication (when reminders are configured)
+    reminders_enabled: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -61,6 +72,11 @@ class MedicationData:
                 self.last_refill_date.isoformat() if self.last_refill_date else None
             ),
             "show_refill_on_calendar": self.show_refill_on_calendar,
+            "interval_hours": self.interval_hours,
+            "interval_days": self.interval_days,
+            "max_doses_per_day": self.max_doses_per_day,
+            "min_hours_between": self.min_hours_between,
+            "reminders_enabled": self.reminders_enabled,
         }
 
     @classmethod
@@ -110,6 +126,11 @@ class MedicationData:
             refill_reminder_threshold=data.get("refill_reminder_threshold", 7),
             last_refill_date=last_refill_date,
             show_refill_on_calendar=data.get("show_refill_on_calendar", False),
+            interval_hours=data.get("interval_hours"),
+            interval_days=data.get("interval_days"),
+            max_doses_per_day=data.get("max_doses_per_day"),
+            min_hours_between=data.get("min_hours_between"),
+            reminders_enabled=data.get("reminders_enabled", True),
         )
 
 
@@ -202,6 +223,8 @@ class MedicationEntry:
         """Record that a dose was taken."""
         record = DoseRecord(timestamp=timestamp, taken=True, notes=notes)
         self.dose_history.append(record)
+        # Keep history in time order so backfilled doses don't become "latest"
+        self.dose_history.sort(key=lambda dose: dose.timestamp)
         # Don't cache _last_taken - calculate it dynamically from dose_history
         self._update_next_due(timestamp)
         # Update status after recording dose
@@ -211,6 +234,8 @@ class MedicationEntry:
         """Record that a dose was skipped."""
         record = DoseRecord(timestamp=timestamp, taken=False, notes=notes)
         self.dose_history.append(record)
+        # Keep history in time order so backfilled doses don't become "latest"
+        self.dose_history.sort(key=lambda dose: dose.timestamp)
         # When skipping, use the current next_due time (scheduled time) to calculate next due
         scheduled_time = self.next_due if self.next_due else timestamp
         self._update_next_due(scheduled_time)
@@ -276,6 +301,11 @@ class MedicationEntry:
 
         if self.data.frequency == FREQUENCY_AS_NEEDED:
             self._current_status = STATE_NOT_DUE
+            self._fire_state_change_event(old_status, self._current_status)
+            return
+
+        if self.data.frequency in (FREQUENCY_EVERY_N_HOURS, FREQUENCY_EVERY_N_DAYS):
+            self._current_status, self._next_due = interval_status(self, current_time)
             self._fire_state_change_event(old_status, self._current_status)
             return
 
@@ -615,6 +645,10 @@ class MedicationEntry:
             return timedelta(weeks=1)
         if self.data.frequency == FREQUENCY_MONTHLY:
             return timedelta(days=30)
+        if self.data.frequency == FREQUENCY_EVERY_N_HOURS:
+            return timedelta(hours=float(self.data.interval_hours or 24))
+        if self.data.frequency == FREQUENCY_EVERY_N_DAYS:
+            return timedelta(days=int(self.data.interval_days or 1))
         return timedelta(days=1)
 
     def _check_recently_skipped(self, current_time: datetime) -> bool:
@@ -723,6 +757,11 @@ class MedicationEntry:
             return 1 / 7
         elif self.data.frequency == FREQUENCY_MONTHLY:
             return 1 / 30
+        elif self.data.frequency == FREQUENCY_EVERY_N_HOURS:
+            return 24 / max(float(self.data.interval_hours or 24), 0.25)
+        elif self.data.frequency == FREQUENCY_EVERY_N_DAYS:
+            times = len(self.data.times) if self.data.times else 1
+            return times / max(int(self.data.interval_days or 1), 1)
         elif self.data.frequency == FREQUENCY_AS_NEEDED:
             return self._calculate_as_needed_average()
         return 1

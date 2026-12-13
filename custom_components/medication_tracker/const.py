@@ -24,11 +24,39 @@ CONF_REFILL_REMINDER_THRESHOLD: Final = "refill_reminder_threshold"
 CONF_LAST_REFILL_DATE: Final = "last_refill_date"
 CONF_SHOW_REFILL_ON_CALENDAR: Final = "show_refill_on_calendar"
 
+# Schedule and as-needed limit configuration constants
+CONF_INTERVAL_HOURS: Final = "interval_hours"
+CONF_INTERVAL_DAYS: Final = "interval_days"
+CONF_MAX_DOSES_PER_DAY: Final = "max_doses_per_day"
+CONF_MIN_HOURS_BETWEEN: Final = "min_hours_between"
+CONF_REMINDERS_ENABLED: Final = "reminders_enabled"
+
+# Integration options (phone reminders)
+OPT_NOTIFY_TARGETS: Final = "notify_targets"
+OPT_REPEAT_MINUTES: Final = "repeat_minutes"
+OPT_SNOOZE_MINUTES: Final = "snooze_minutes"
+OPT_NOTIFY_LOW_SUPPLY: Final = "notify_low_supply"
+DEFAULT_REPEAT_MINUTES: Final = 30
+DEFAULT_SNOOZE_MINUTES: Final = 15
+
 # Frequency options
 FREQUENCY_DAILY: Final = "daily"
 FREQUENCY_WEEKLY: Final = "weekly"
 FREQUENCY_MONTHLY: Final = "monthly"
 FREQUENCY_AS_NEEDED: Final = "as_needed"
+FREQUENCY_EVERY_N_HOURS: Final = "every_n_hours"
+FREQUENCY_EVERY_N_DAYS: Final = "every_n_days"
+FREQUENCIES: Final = [
+    FREQUENCY_DAILY,
+    FREQUENCY_EVERY_N_HOURS,
+    FREQUENCY_EVERY_N_DAYS,
+    FREQUENCY_WEEKLY,
+    FREQUENCY_MONTHLY,
+    FREQUENCY_AS_NEEDED,
+]
+
+# A due dose becomes overdue after this long
+DUE_GRACE_HOURS: Final = 2
 
 # Service names
 SERVICE_TAKE_MEDICATION: Final = "take_medication"
