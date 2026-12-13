@@ -9,6 +9,7 @@ from pathlib import Path
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN
 
@@ -25,6 +26,9 @@ async def async_register_panel(hass: HomeAssistant) -> None:
     if DOMAIN in hass.data.get("frontend_panels", {}):
         _LOGGER.debug("Panel already registered, skipping")
         return
+
+    # Version in the module URL so browsers fetch the new panel after an update
+    version = (await async_get_integration(hass, DOMAIN)).version or "0"
 
     # Register the static files
     panel_dir = Path(__file__).parent / "panel"
@@ -47,7 +51,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         webcomponent_name="medication-tracker-panel",
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
-        module_url=f"{PANEL_URL}/static/medication-tracker-panel.js?v=1.4.0",
+        module_url=f"{PANEL_URL}/static/medication-tracker-panel.js?v={version}",
         embed_iframe=False,
         trust_external=False,
         require_admin=False,

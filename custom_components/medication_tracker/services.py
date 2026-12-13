@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
@@ -21,19 +22,23 @@ from .const import (
     CONF_DOSAGE,
     CONF_END_DATE,
     CONF_FREQUENCY,
+    CONF_INTERVAL_DAYS,
+    CONF_INTERVAL_HOURS,
+    CONF_MAX_DOSES_PER_DAY,
     CONF_MEDICATION_NAME,
+    CONF_MIN_HOURS_BETWEEN,
     CONF_NOTES,
     CONF_PILLS_PER_DOSE,
     CONF_REFILL_REMINDER_THRESHOLD,
+    CONF_REMINDERS_ENABLED,
     CONF_SHOW_REFILL_ON_CALENDAR,
     CONF_START_DATE,
     CONF_SUPPLY_TRACKING_ENABLED,
     CONF_TIMES,
     DOMAIN,
-    FREQUENCY_AS_NEEDED,
-    FREQUENCY_DAILY,
-    FREQUENCY_MONTHLY,
-    FREQUENCY_WEEKLY,
+    FREQUENCIES,
+    FREQUENCY_EVERY_N_DAYS,
+    FREQUENCY_EVERY_N_HOURS,
     SERVICE_ADD_MEDICATION,
     SERVICE_REFILL_MEDICATION,
     SERVICE_REMOVE_MEDICATION,
@@ -66,14 +71,7 @@ ADD_MEDICATION_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_MEDICATION_NAME): cv.string,
         vol.Required(CONF_DOSAGE): cv.string,
-        vol.Required(CONF_FREQUENCY): vol.In(
-            [
-                FREQUENCY_DAILY,
-                FREQUENCY_WEEKLY,
-                FREQUENCY_MONTHLY,
-                FREQUENCY_AS_NEEDED,
-            ]
-        ),
+        vol.Required(CONF_FREQUENCY): vol.In(FREQUENCIES),
         vol.Optional(CONF_TIMES, default=[]): [cv.string],
         vol.Optional(CONF_START_DATE): cv.date,
         vol.Optional(CONF_END_DATE): cv.date,
@@ -84,6 +82,19 @@ ADD_MEDICATION_SCHEMA = vol.Schema(
         vol.Optional(CONF_PILLS_PER_DOSE, default=1.0): vol.Coerce(float),
         vol.Optional(CONF_REFILL_REMINDER_THRESHOLD, default=7): cv.positive_int,
         vol.Optional(CONF_SHOW_REFILL_ON_CALENDAR, default=False): cv.boolean,
+        vol.Optional(CONF_INTERVAL_HOURS): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0.25, max=168))
+        ),
+        vol.Optional(CONF_INTERVAL_DAYS): vol.Any(
+            None, vol.All(vol.Coerce(int), vol.Range(min=1, max=365))
+        ),
+        vol.Optional(CONF_MAX_DOSES_PER_DAY): vol.Any(
+            None, vol.All(vol.Coerce(int), vol.Range(min=0, max=48))
+        ),
+        vol.Optional(CONF_MIN_HOURS_BETWEEN): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0, max=168))
+        ),
+        vol.Optional(CONF_REMINDERS_ENABLED): cv.boolean,
     }
 )
 
@@ -98,17 +109,10 @@ UPDATE_MEDICATION_SCHEMA = vol.Schema(
         vol.Required(ATTR_MEDICATION_ID): cv.string,
         vol.Optional(CONF_MEDICATION_NAME): cv.string,
         vol.Optional(CONF_DOSAGE): cv.string,
-        vol.Optional(CONF_FREQUENCY): vol.In(
-            [
-                FREQUENCY_DAILY,
-                FREQUENCY_WEEKLY,
-                FREQUENCY_MONTHLY,
-                FREQUENCY_AS_NEEDED,
-            ]
-        ),
+        vol.Optional(CONF_FREQUENCY): vol.In(FREQUENCIES),
         vol.Optional(CONF_TIMES): [cv.string],
-        vol.Optional(CONF_START_DATE): cv.date,
-        vol.Optional(CONF_END_DATE): cv.date,
+        vol.Optional(CONF_START_DATE): vol.Any(None, "", cv.date),
+        vol.Optional(CONF_END_DATE): vol.Any(None, "", cv.date),
         vol.Optional(CONF_NOTES): cv.string,
         # Supply tracking fields
         vol.Optional(CONF_SUPPLY_TRACKING_ENABLED): cv.boolean,
@@ -116,6 +120,19 @@ UPDATE_MEDICATION_SCHEMA = vol.Schema(
         vol.Optional(CONF_PILLS_PER_DOSE): vol.Coerce(float),
         vol.Optional(CONF_REFILL_REMINDER_THRESHOLD): cv.positive_int,
         vol.Optional(CONF_SHOW_REFILL_ON_CALENDAR): cv.boolean,
+        vol.Optional(CONF_INTERVAL_HOURS): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0.25, max=168))
+        ),
+        vol.Optional(CONF_INTERVAL_DAYS): vol.Any(
+            None, vol.All(vol.Coerce(int), vol.Range(min=1, max=365))
+        ),
+        vol.Optional(CONF_MAX_DOSES_PER_DAY): vol.Any(
+            None, vol.All(vol.Coerce(int), vol.Range(min=0, max=48))
+        ),
+        vol.Optional(CONF_MIN_HOURS_BETWEEN): vol.Any(
+            None, vol.All(vol.Coerce(float), vol.Range(min=0, max=168))
+        ),
+        vol.Optional(CONF_REMINDERS_ENABLED): cv.boolean,
     }
 )
 
@@ -219,7 +236,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             pills_per_dose=call.data.get(CONF_PILLS_PER_DOSE, 1),
             refill_reminder_threshold=call.data.get(CONF_REFILL_REMINDER_THRESHOLD, 7),
             show_refill_on_calendar=call.data.get(CONF_SHOW_REFILL_ON_CALENDAR, False),
+            interval_hours=call.data.get(CONF_INTERVAL_HOURS),
+            interval_days=call.data.get(CONF_INTERVAL_DAYS),
+            max_doses_per_day=call.data.get(CONF_MAX_DOSES_PER_DAY) or None,
+            min_hours_between=call.data.get(CONF_MIN_HOURS_BETWEEN) or None,
+            reminders_enabled=call.data.get(CONF_REMINDERS_ENABLED, True),
         )
+        _validate_schedule(medication_data)
 
         medication_id = await coordinator.async_add_medication(medication_data)
         _LOGGER.info(
@@ -257,12 +280,16 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         # Handle date conversions
         start_date = call.data.get(CONF_START_DATE, current_medication.data.start_date)
-        if start_date is not None and not isinstance(start_date, (type(None), str)):
+        if start_date == "":
+            start_date = None
+        if start_date is not None and not isinstance(start_date, datetime):
             # If it's a date object (not None or string), convert to local timezone datetime
             start_date = dt_util.start_of_local_day(start_date)
 
         end_date = call.data.get(CONF_END_DATE, current_medication.data.end_date)
-        if end_date is not None and not isinstance(end_date, (type(None), str)):
+        if end_date == "":
+            end_date = None
+        if end_date is not None and not isinstance(end_date, datetime):
             # If it's a date object (not None or string), convert to end of day in local timezone
             end_date = (
                 dt_util.start_of_local_day(end_date)
@@ -299,7 +326,25 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 CONF_SHOW_REFILL_ON_CALENDAR,
                 current_medication.data.show_refill_on_calendar,
             ),
+            interval_hours=call.data.get(
+                CONF_INTERVAL_HOURS, current_medication.data.interval_hours
+            ),
+            interval_days=call.data.get(
+                CONF_INTERVAL_DAYS, current_medication.data.interval_days
+            ),
+            max_doses_per_day=call.data.get(
+                CONF_MAX_DOSES_PER_DAY, current_medication.data.max_doses_per_day
+            )
+            or None,
+            min_hours_between=call.data.get(
+                CONF_MIN_HOURS_BETWEEN, current_medication.data.min_hours_between
+            )
+            or None,
+            reminders_enabled=call.data.get(
+                CONF_REMINDERS_ENABLED, current_medication.data.reminders_enabled
+            ),
         )
+        _validate_schedule(updated_data)
 
         success = await coordinator.async_update_medication(medication_id, updated_data)
         if success:
@@ -422,6 +467,14 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     )
 
 
+def _validate_schedule(data: MedicationData) -> None:
+    """Reject interval schedules without their interval."""
+    if data.frequency == FREQUENCY_EVERY_N_HOURS and not data.interval_hours:
+        raise ServiceValidationError("Every N hours needs interval_hours")
+    if data.frequency == FREQUENCY_EVERY_N_DAYS and not data.interval_days:
+        raise ServiceValidationError("Every N days needs interval_days")
+
+
 def _get_coordinator_for_medication(
     hass: HomeAssistant, medication_id: str
 ) -> MedicationCoordinator | None:
@@ -457,3 +510,4 @@ async def async_unload_services(hass: HomeAssistant) -> None:
     hass.services.async_remove(DOMAIN, SERVICE_UPDATE_MEDICATION)
     hass.services.async_remove(DOMAIN, SERVICE_REFILL_MEDICATION)
     hass.services.async_remove(DOMAIN, SERVICE_UPDATE_SUPPLY)
+    hass.services.async_remove(DOMAIN, SERVICE_DELETE_DOSE)

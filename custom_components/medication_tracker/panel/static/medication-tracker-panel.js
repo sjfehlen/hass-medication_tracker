@@ -1,2279 +1,2182 @@
-// Import LitElement directly from the CDN for Home Assistant compatibility
+// Medication Tracker panel for Home Assistant.
+// Data comes from the integration's websocket feed (medication_tracker/subscribe);
+// every change goes through the integration's services.
 import {
   LitElement,
   html,
   css,
+  nothing,
 } from "https://unpkg.com/lit@2.0.0/index.js?module";
 
-// import { LitElement, html, css } from "lit";
+const DOMAIN = "medication_tracker";
+
+const FREQUENCIES = [
+  ["daily", "Daily"],
+  ["every_n_hours", "Every N hours"],
+  ["every_n_days", "Every N days"],
+  ["weekly", "Weekly"],
+  ["monthly", "Monthly"],
+  ["as_needed", "As needed"],
+];
+
+const PERIODS = [
+  ["morning", "Morning", "mdi:weather-sunset-up", 5, 12],
+  ["afternoon", "Afternoon", "mdi:white-balance-sunny", 12, 17],
+  ["evening", "Evening", "mdi:weather-sunset-down", 17, 21],
+  ["night", "Night", "mdi:weather-night", 21, 29],
+];
+
+const SLOT_LABELS = {
+  taken: "Taken",
+  skipped: "Skipped",
+  missed: "Missed",
+  due: "Due now",
+  overdue: "Overdue",
+  upcoming: "Upcoming",
+};
+
+const STATUS_LABELS = {
+  due: "Due",
+  overdue: "Overdue",
+  taken: "Taken",
+  skipped: "Skipped",
+  not_due: "Not due",
+};
+
+const EMPTY_FORM = () => ({
+  name: "",
+  dosage: "",
+  notes: "",
+  frequency: "daily",
+  times: ["08:00"],
+  interval_hours: 8,
+  interval_days: 2,
+  start_date: "",
+  end_date: "",
+  max_doses_per_day: "",
+  min_hours_between: "",
+  reminders_enabled: true,
+  supply_tracking_enabled: false,
+  current_supply: "",
+  pills_per_dose: 1,
+  refill_reminder_threshold: 7,
+  show_refill_on_calendar: false,
+});
 
 class MedicationTrackerPanel extends LitElement {
   static get properties() {
     return {
-      hass: { type: Object, attribute: false },
-      narrow: { type: Object, attribute: false },
-      panel: { type: Object, attribute: false },
-      _medications: { type: Array, state: true },
-      _loading: { type: Boolean, state: true },
-      _showAddDialog: { type: Boolean, state: true },
-      _showEditDialog: { type: Boolean, state: true },
-      _showRefillDialog: { type: Boolean, state: true },
-      _showUpdateSupplyDialog: { type: Boolean, state: true },
-      _newMedication: { type: Object, state: true },
-      _editMedication: { type: Object, state: true },
-      _editMedicationId: { type: String, state: true },
-      _refillMedicationId: { type: String, state: true },
-      _refillAmount: { type: Number, state: true },
-      _updateSupplyMedicationId: { type: String, state: true },
-      _updateSupplyAmount: { type: Number, state: true },
-      _showHistoryDialog: { type: Boolean, state: true },
-      _historyMedication: { type: Object, state: true },
-      _backfillDatetime: { type: String, state: true },
-      _showSuppliesOverview: { type: Boolean, state: true },
-      _addFormTouched: { type: Boolean, state: true },
-      _editFormTouched: { type: Boolean, state: true },
+      hass: { attribute: false },
+      narrow: { type: Boolean },
+      panel: { attribute: false },
+      _data: { state: true },
+      _error: { state: true },
+      _tab: { state: true },
+      _dialog: { state: true },
+      _form: { state: true },
+      _formErrors: { state: true },
+      _toast: { state: true },
+      _busy: { state: true },
     };
   }
 
   constructor() {
     super();
-    this._medications = [];
-    this._loading = true;
-    this._showAddDialog = false;
-    this._showEditDialog = false;
-    this._showRefillDialog = false;
-    this._showUpdateSupplyDialog = false;
-    this._updateSupplyMedicationId = "";
-    this._updateSupplyAmount = 0;
-    this._showHistoryDialog = false;
-    this._historyMedication = null;
-    this._backfillDatetime = "";
-    this._newMedication = {
-      name: "",
-      dosage: "",
-      frequency: "daily",
-      times: ["09:00"],
-      start_date: "",
-      end_date: "",
-      notes: "",
-      supply_tracking_enabled: false,
-      current_supply: "",
-      pills_per_dose: 1,
-      refill_reminder_threshold: 7,
-      show_refill_on_calendar: false,
-    };
-    this._editMedication = {
-      name: "",
-      dosage: "",
-      frequency: "daily",
-      times: ["09:00"],
-      start_date: "",
-      end_date: "",
-      notes: "",
-      supply_tracking_enabled: false,
-      current_supply: "",
-      pills_per_dose: 1,
-      refill_reminder_threshold: 7,
-      show_refill_on_calendar: false,
-    };
-    this._editMedicationId = "";
-    this._refillMedicationId = "";
-    this._refillAmount = 30;
-    this._showSuppliesOverview = true;
-    this._addFormTouched = false;
-    this._editFormTouched = false;
-    this._hassUpdateTimeout = null;
-    this._unsubscribeEvents = null;
-    this._subscribedEntities = new Set();
-    this._refreshInterval = null; // For fallback polling
+    this._data = null;
+    this._error = "";
+    this._tab = "today";
+    this._dialog = null;
+    this._form = EMPTY_FORM();
+    this._formErrors = {};
+    this._toast = null;
+    this._busy = false;
+    this._unsub = null;
+    this._connection = null;
+    this._clock = null;
   }
+
+  // ---------------------------------------------------------------- lifecycle
 
   connectedCallback() {
     super.connectedCallback();
-    // Load medications initially and set up event subscriptions
-    this._setupEventSubscriptions();
+    this._subscribe();
+    // Re-render every minute so "due"/"overdue" labels and times stay fresh
+    this._clock = setInterval(() => this.requestUpdate(), 60000);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    // Clean up event subscriptions
-    this._cleanupEventSubscriptions();
-    // Clean up the hass update timeout
-    if (this._hassUpdateTimeout) {
-      clearTimeout(this._hassUpdateTimeout);
-      this._hassUpdateTimeout = null;
+    this._unsubscribe();
+    clearInterval(this._clock);
+    clearTimeout(this._toastTimer);
+  }
+
+  updated(changed) {
+    if (changed.has("hass") && this.hass && this.hass.connection !== this._connection) {
+      this._subscribe();
     }
   }
 
-  willUpdate(changedProps) {
-    super.willUpdate(changedProps);
-
-    // If hass has changed, refresh event subscriptions
-    if (changedProps.has("hass") && this.hass) {
-      this._setupEventSubscriptions();
-    }
-  }
-
-  async _setupEventSubscriptions() {
-    if (!this.hass) {
-      return;
-    }
-
-    // Load medications first
-    await this._loadMedications();
-
-    // Clean up existing subscriptions
-    this._cleanupEventSubscriptions();
-
-    // Get all medication tracker entities
-    const medicationEntities = Object.keys(this.hass.states).filter((entityId) => {
-      const state = this.hass.states[entityId];
-      // Check for medication tracker entities by looking at attributes
-      return (
-        (entityId.startsWith("sensor.") &&
-          (entityId.includes("_status") || entityId.includes("_adherence") || entityId.includes("_id")) &&
-          state.attributes && state.attributes.medication_name) ||
-        (entityId.startsWith("binary_sensor.") &&
-          entityId.includes("_due") &&
-          state.attributes && state.attributes.medication_name)
-      );
-    });
-
-    if (medicationEntities.length === 0) {
-      console.log("No medication tracker entities found for event subscription");
-      return;
-    }
-
-    console.log("Setting up event subscriptions for entities:", medicationEntities);
-
+  async _subscribe() {
+    if (!this.hass || !this.isConnected) return;
+    if (this._connection === this.hass.connection && this._unsub) return;
+    this._unsubscribe();
+    this._connection = this.hass.connection;
     try {
-      // Subscribe to state changes for medication tracker entities
-      this._unsubscribeEvents = await this.hass.connection.subscribeEvents(
-        (event) => this._handleStateChanged(event),
-        "state_changed"
+      this._unsub = await this.hass.connection.subscribeMessage(
+        (snapshot) => {
+          this._data = snapshot;
+          this._error = "";
+        },
+        { type: `${DOMAIN}/subscribe` }
       );
-
-      // Track subscribed entities
-      this._subscribedEntities = new Set(medicationEntities);
-
-      console.log("Successfully subscribed to medication tracker entity events");
-    } catch (error) {
-      console.error("Failed to subscribe to events:", error);
-      // Fallback to periodic refresh if WebSocket subscription fails
-      this._setupFallbackPolling();
+    } catch (err) {
+      this._error =
+        "Couldn't load medications. Make sure the Medication Tracker integration is set up and Home Assistant has been restarted after updating.";
+      console.error("medication_tracker subscribe failed", err);
     }
   }
 
-  _cleanupEventSubscriptions() {
-    if (this._unsubscribeEvents) {
-      this._unsubscribeEvents();
-      this._unsubscribeEvents = null;
-    }
-    this._subscribedEntities.clear();
-
-    // Clean up fallback polling if it exists
-    if (this._refreshInterval) {
-      clearInterval(this._refreshInterval);
-      this._refreshInterval = null;
+  _unsubscribe() {
+    if (this._unsub) {
+      const unsub = this._unsub;
+      this._unsub = null;
+      Promise.resolve(unsub()).catch(() => {});
     }
   }
 
-  _setupFallbackPolling() {
-    // Fallback polling every 30 seconds if event subscription fails
-    console.log("Setting up fallback polling for medication updates");
-    if (this._refreshInterval) {
-      clearInterval(this._refreshInterval);
-    }
-    this._refreshInterval = setInterval(() => {
-      if (this.hass && !this._loading) {
-        this._loadMedications();
-      }
-    }, 30000);
+  // ----------------------------------------------------------------- helpers
+
+  get _meds() {
+    return this._data?.medications || [];
   }
 
-  _handleStateChanged(event) {
-    const { entity_id, new_state, old_state } = event.data;
-
-    // Only process events for medication tracker entities
-    if (!this._subscribedEntities.has(entity_id)) {
-      return;
-    }
-
-    // Only reload if the state or relevant attributes actually changed
-    if (this._hasRelevantStateChange(old_state, new_state)) {
-      console.log(`Medication entity ${entity_id} changed, refreshing panel data`);
-
-      // Debounce rapid state changes
-      if (this._hassUpdateTimeout) {
-        clearTimeout(this._hassUpdateTimeout);
-      }
-
-      this._hassUpdateTimeout = setTimeout(() => {
-        this._loadMedications();
-      }, 250); // Small delay to batch multiple rapid changes
-    }
+  _med(id) {
+    return this._meds.find((m) => m.id === id);
   }
 
-  _hasRelevantStateChange(oldState, newState) {
-    if (!oldState || !newState) {
-      return true;
-    }
-
-    // Check if state value changed
-    if (oldState.state !== newState.state) {
-      return true;
-    }
-
-    // Check if relevant attributes changed
-    const relevantAttributes = [
-      'medication_name', 'dosage', 'frequency', 'times',
-      'last_taken', 'next_due', 'missed_doses', 'adherence_rate',
-      'start_date', 'end_date', 'notes'
-    ];
-
-    for (const attr of relevantAttributes) {
-      if (oldState.attributes[attr] !== newState.attributes[attr]) {
-        return true;
-      }
-    }
-
-    return false;
+  get _tz() {
+    const locale = this.hass?.locale;
+    if (locale && locale.time_zone === "local") return undefined;
+    return this.hass?.config?.time_zone || undefined;
   }
 
-  static get styles() {
-    return css`
-      :host {
-        padding: 16px;
-        display: block;
-        max-width: 1200px;
-        margin: 0 auto;
-      }
-
-      .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 24px;
-        padding-bottom: 16px;
-        border-bottom: 1px solid var(--divider-color);
-      }
-
-      .title {
-        font-size: 2em;
-        font-weight: 300;
-        color: var(--primary-text-color);
-        margin: 0;
-      }
-
-      .add-button {
-        background: var(--primary-color);
-        color: var(--text-primary-color);
-        border: none;
-        border-radius: 4px;
-        padding: 12px 24px;
-        font-size: 14px;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .add-button:hover {
-        -moz-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        -webkit-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-      }
-
-      .header-buttons {
-        display: flex;
-        gap: 12px;
-        align-items: center;
-      }
-
-      .medications-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-        gap: 16px;
-        margin-top: 24px;
-      }
-
-      .medication-card {
-        background: var(--card-background-color);
-        border-radius: 8px;
-        padding: 16px;
-        box-shadow: var(--ha-card-box-shadow);
-        border: 1px solid var(--divider-color);
-      }
-
-      .medication-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        margin-bottom: 12px;
-      }
-
-      .medication-name {
-        font-size: 1.2em;
-        font-weight: 500;
-        color: var(--primary-text-color);
-        margin: 0;
-      }
-
-      .medication-id {
-        font-size: 0.8em;
-        color: var(--secondary-text-color);
-        background: var(--disabled-text-color);
-        padding: 2px 6px;
-        border-radius: 3px;
-        font-family: monospace;
-      }
-
-      .medication-details {
-        margin-bottom: 16px;
-      }
-
-      .medication-detail {
-        display: flex;
-        justify-content: space-between;
-        margin-bottom: 4px;
-        font-size: 0.9em;
-      }
-
-      .detail-label {
-        color: var(--secondary-text-color);
-      }
-
-      .detail-value {
-        color: var(--primary-text-color);
-        font-weight: 500;
-      }
-
-      .medication-status {
-        padding: 4px 8px;
-        border-radius: 4px;
-        font-size: 0.8em;
-        font-weight: 500;
-        text-transform: uppercase;
-      }
-
-      .status-due {
-        background: var(--error-color);
-        color: var(--text-primary-color);
-      }
-
-      .status-taken {
-        background: var(--success-color);
-        color: var(--text-primary-color);
-      }
-
-      .status-overdue {
-        background: var(--warning-color);
-        color: var(--text-primary-color);
-      }
-
-      .status-not-due {
-        background: var(--disabled-text-color);
-        color: var(--text-primary-color);
-      }
-
-      .status-skipped {
-        background: var(--info-color);
-        color: var(--text-primary-color);
-      }
-
-      .medication-actions {
-        display: flex;
-        gap: 8px;
-        margin-top: 12px;
-      }
-
-      .action-button {
-        flex: 1;
-        padding: 8px 12px;
-        border: none;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 0.9em;
-        font-weight: 500;
-      }
-
-      .action-button:hover {
-        -moz-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        -webkit-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-      }
-
-      .take-button {
-        background: var(--success-color);
-        color: var(--text-primary-color);
-      }
-
-      .skip-button {
-        background: var(--warning-color);
-        color: var(--text-primary-color);
-      }
-
-      .edit-button {
-        background: var(--primary-color);
-        color: var(--text-primary-color);
-        flex: 0;
-        padding: 8px;
-      }
-
-      .remove-button {
-        background: var(--error-color);
-        color: var(--text-primary-color);
-        flex: 0;
-        padding: 8px;
-      }
-
-      .dialog-overlay {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        background: rgba(0, 0, 0, 0.5);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 1000;
-      }
-
-      .dialog {
-        background: var(--card-background-color);
-        border-radius: 8px;
-        padding: 24px;
-        max-width: 500px;
-        width: 90%;
-        max-height: 80vh;
-        overflow-y: auto;
-      }
-
-      .dialog-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 24px;
-      }
-
-      .dialog-title {
-        font-size: 1.5em;
-        font-weight: 500;
-        margin: 0;
-      }
-
-      .close-button {
-        background: none;
-        border: none;
-        font-size: 1.5em;
-        cursor: pointer;
-        color: var(--secondary-text-color);
-      }
-
-      .form-field {
-        margin-bottom: 16px;
-      }
-
-      .form-label {
-        display: block;
-        margin-bottom: 4px;
-        font-weight: 500;
-        color: var(--primary-text-color);
-      }
-
-      .form-label.required::after {
-        content: " *";
-        color: var(--error-color, #db4437);
-      }
-
-      .form-hint {
-        font-size: 0.85em;
-        color: var(--secondary-text-color);
-        margin-top: 8px;
-      }
-
-      .form-input.invalid,
-      .form-select.invalid,
-      .form-textarea.invalid {
-        border-color: var(--error-color, #db4437);
-        box-shadow: 0 0 0 1px var(--error-color, #db4437);
-      }
-
-      .form-input,
-      .form-select,
-      .form-textarea {
-        width: 100%;
-        padding: 8px 12px;
-        border: 1px solid var(--divider-color);
-        border-radius: 4px;
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        font-size: 14px;
-        box-sizing: border-box;
-      }
-
-      .form-textarea {
-        min-height: 80px;
-        resize: vertical;
-      }
-
-      .times-input {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-        margin-bottom: 8px;
-      }
-
-      .times-input input {
-        flex: 1;
-      }
-
-      .remove-time-button {
-        background: var(--error-color);
-        color: var(--text-primary-color);
-        border: none;
-        border-radius: 4px;
-        padding: 4px 8px;
-        cursor: pointer;
-      }
-
-      .add-time-button {
-        background: var(--primary-color);
-        color: var(--text-primary-color);
-        border: none;
-        border-radius: 4px;
-        padding: 8px 12px;
-        cursor: pointer;
-        margin-top: 8px;
-      }
-
-      .dialog-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 12px;
-        margin-top: 24px;
-      }
-
-      .dialog-button {
-        padding: 10px 20px;
-        border: none;
-        border-radius: 4px;
-        cursor: pointer;
-        font-weight: 500;
-      }
-
-      .cancel-button {
-        background: var(--secondary-color);
-        color: var(--text-primary-color);
-      }
-
-      .save-button {
-        background: var(--primary-color);
-        color: var(--text-primary-color);
-      }
-
-      .loading {
-        text-align: center;
-        padding: 48px;
-        color: var(--secondary-text-color);
-      }
-
-      .empty-state {
-        text-align: center;
-        padding: 48px;
-        color: var(--secondary-text-color);
-      }
-
-      .empty-icon {
-        font-size: 4em;
-        margin-bottom: 16px;
-        opacity: 0.5;
-      }
-
-          .main-title {
-        margin: 0 0 0 0;
-        line-height: 20px;
-        flex-grow: 1;
-    }
-            .toolbar {
-        height: var(--header-height);
-        display: flex;
-        align-items: center;
-        font-size: 20px;
-        padding: 0;
-        font-weight: 400;
-        box-sizing: border-box;
-    }
-
-      /* Supply tracking styles */
-      .supply-section {
-        border-top: 1px solid var(--divider-color);
-        margin-top: 12px;
-        padding-top: 12px;
-      }
-
-      .low-supply-value {
-        color: var(--error-color, #db4437);
-        font-weight: bold;
-      }
-
-      .low-supply-warning {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        color: var(--error-color, #db4437);
-        background: rgba(219, 68, 55, 0.1);
-        padding: 8px 12px;
-        border-radius: 4px;
-        margin-top: 8px;
-        font-size: 0.9em;
-      }
-
-      .refill-button {
-        background: var(--info-color, #4285f4);
-        color: var(--text-primary-color, white);
-      }
-
-      .refill-button:hover {
-        -moz-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        -webkit-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-      }
-
-      .checkbox-label {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        cursor: pointer;
-      }
-
-      .checkbox-label input[type="checkbox"] {
-        width: 18px;
-        height: 18px;
-        cursor: pointer;
-      }
-
-      .supply-fields {
-        background: var(--secondary-background-color, #f5f5f5);
-        padding: 12px;
-        border-radius: 4px;
-        margin-top: 8px;
-        margin-bottom: 8px;
-      }
-
-      .refill-dialog {
-        max-width: 350px;
-      }
-
-      /* Supplies Overview Styles */
-      .supplies-overview {
-        background: var(--card-background-color);
-        border-radius: 8px;
-        padding: 16px;
-        margin-bottom: 24px;
-        box-shadow: var(--ha-card-box-shadow);
-        border: 1px solid var(--divider-color);
-      }
-
-      .supplies-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        cursor: pointer;
-        user-select: none;
-      }
-
-      .supplies-header:hover {
-        opacity: 0.8;
-      }
-
-      .supplies-title {
-        font-size: 1.2em;
-        font-weight: 500;
-        color: var(--primary-text-color);
-        margin: 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .supplies-toggle {
-        transition: transform 0.2s ease;
-      }
-
-      .supplies-toggle.collapsed {
-        transform: rotate(-90deg);
-      }
-
-      .supplies-content {
-        margin-top: 16px;
-      }
-
-      .supplies-table {
-        width: 100%;
-        border-collapse: collapse;
-      }
-
-      .supplies-table th,
-      .supplies-table td {
-        padding: 10px 12px;
-        text-align: left;
-        border-bottom: 1px solid var(--divider-color);
-      }
-
-      .supplies-table th {
-        font-weight: 500;
-        color: var(--secondary-text-color);
-        font-size: 0.9em;
-        text-transform: uppercase;
-      }
-
-      .supplies-table tr:last-child td {
-        border-bottom: none;
-      }
-
-      .supplies-table tr:hover {
-        background: var(--secondary-background-color);
-      }
-
-      .supply-status-ok {
-        color: var(--success-color, #4caf50);
-      }
-
-      .supply-status-low {
-        color: var(--error-color, #db4437);
-        font-weight: bold;
-      }
-
-      .supply-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 2px 8px;
-        border-radius: 12px;
-        font-size: 0.85em;
-      }
-
-      .supply-badge-ok {
-        background: rgba(76, 175, 80, 0.15);
-        color: var(--success-color, #4caf50);
-      }
-
-      .supply-badge-low {
-        background: rgba(219, 68, 55, 0.15);
-        color: var(--error-color, #db4437);
-      }
-
-      .supplies-empty {
-        text-align: center;
-        padding: 24px;
-        color: var(--secondary-text-color);
-      }
-
-      .refill-button-small {
-        background: var(--info-color, #4285f4);
-        color: var(--text-primary-color, white);
-        border: none;
-        border-radius: 4px;
-        padding: 4px 8px;
-        cursor: pointer;
-        font-size: 0.85em;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-      }
-
-      .refill-button-small:hover {
-        -moz-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        -webkit-box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-        box-shadow: inset 0 0 100px 100px rgba(255, 255, 255, 0.3);
-      }
-
-      /* History dialog styles */
-      .history-dialog {
-        max-width: 520px;
-      }
-
-      .history-list {
-        max-height: 300px;
-        overflow-y: auto;
-        margin-bottom: 16px;
-        border: 1px solid var(--divider-color);
-        border-radius: 4px;
-      }
-
-      .history-entry {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 10px 12px;
-        border-bottom: 1px solid var(--divider-color);
-        font-size: 0.9em;
-      }
-
-      .history-entry:last-child {
-        border-bottom: none;
-      }
-
-      .history-icon-taken {
-        color: var(--success-color, #4caf50);
-        flex-shrink: 0;
-      }
-
-      .history-icon-skipped {
-        color: var(--warning-color, #ff9800);
-        flex-shrink: 0;
-      }
-
-      .history-date {
-        flex: 1;
-        color: var(--primary-text-color);
-      }
-
-      .history-status {
-        color: var(--secondary-text-color);
-        font-size: 0.85em;
-      }
-
-      .history-delete-btn {
-        background: none;
-        border: none;
-        cursor: pointer;
-        color: var(--error-color, #db4437);
-        padding: 2px 4px;
-        border-radius: 4px;
-        display: flex;
-        align-items: center;
-        opacity: 0.6;
-        flex-shrink: 0;
-      }
-
-      .history-delete-btn:hover {
-        opacity: 1;
-        background: rgba(219, 68, 55, 0.1);
-      }
-
-      .history-empty {
-        padding: 24px;
-        text-align: center;
-        color: var(--secondary-text-color);
-      }
-
-      .backfill-section {
-        border-top: 1px solid var(--divider-color);
-        padding-top: 16px;
-        margin-top: 8px;
-      }
-
-      .backfill-title {
-        font-weight: 500;
-        margin-bottom: 12px;
-        color: var(--primary-text-color);
-      }
-
-      @media (max-width: 600px) {
-        .supplies-table th,
-        .supplies-table td {
-          padding: 8px 6px;
-          font-size: 0.85em;
-        }
-
-        .supplies-table th:nth-child(4),
-        .supplies-table td:nth-child(4) {
-          display: none;
-        }
-      }
-    `;
+  get _lang() {
+    return this.hass?.locale?.language || this.hass?.language || undefined;
   }
 
-  firstUpdated() {
-    // Initial load is handled by _setupEventSubscriptions in connectedCallback
-  }
-
-  async _loadMedications() {
-    this._loading = true;
+  _fmt(iso, options) {
+    if (!iso) return "—";
+    const value = typeof iso === "string" ? new Date(iso) : iso;
+    if (isNaN(value)) return "—";
     try {
-      // Get all entities from the medication_tracker domain
-      const entities = Object.keys(this.hass.states).filter((entityId) =>
-        entityId.startsWith("sensor.") && entityId.includes("_status")
-      );
+      return new Intl.DateTimeFormat(this._lang, { timeZone: this._tz, ...options }).format(value);
+    } catch (_e) {
+      return value.toLocaleString();
+    }
+  }
 
-      console.log("Found status entities:", entities);
+  _time(iso) {
+    return this._fmt(iso, { hour: "numeric", minute: "2-digit" });
+  }
 
-      // Debug: let's see what ID sensors exist
-      const allIdSensors = Object.keys(this.hass.states).filter(id =>
-        id.startsWith("sensor.") && id.endsWith("_id")
-      );
-      console.log("All ID sensors found:", allIdSensors);
+  _dateTime(iso) {
+    return this._fmt(iso, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
 
-      const medications = [];
-      for (const entityId of entities) {
-        const state = this.hass.states[entityId];
-        if (state.attributes.medication_name) {
-          // For duplicate names, Home Assistant generates IDs like:
-          // - sensor.jklhi_status -> sensor.jklhi_status_2
-          // - sensor.jklhi_id -> sensor.jklhi_id_2
-          // The pattern is that the suffix (_2, _3, etc.) goes at the very end
+  _date(isoDate) {
+    if (!isoDate) return "—";
+    // Plain YYYY-MM-DD: show as a calendar date without time zone shifts
+    const [y, m, d] = isoDate.split("T")[0].split("-").map(Number);
+    return new Intl.DateTimeFormat(this._lang, { month: "short", day: "numeric", year: "numeric" }).format(
+      new Date(y, m - 1, d)
+    );
+  }
 
-          let baseName, suffix = "";
-          const entityWithoutDomain = entityId.replace("sensor.", "");
+  _hourOf(iso) {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: this._tz, hour: "numeric", hourCycle: "h23" }).formatToParts(new Date(iso));
+    return Number(parts.find((p) => p.type === "hour")?.value || 0);
+  }
 
-          // Check if this is a duplicate (has _status_N pattern)
-          const statusDuplicateMatch = entityWithoutDomain.match(/^(.+)_status_(\d+)$/);
-          if (statusDuplicateMatch) {
-            // This is a duplicate: "name_status_2" -> baseName="name", suffix="_2"
-            baseName = statusDuplicateMatch[1];
-            suffix = `_${statusDuplicateMatch[2]}`;
-          } else {
-            // This is the first instance: "name_status" -> baseName="name", suffix=""
-            baseName = entityWithoutDomain.replace("_status", "");
-          }
+  _dayKey(iso) {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: this._tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+  }
 
-          // Construct the related entity IDs with correct suffix placement
-          const idSensorId = `sensor.${baseName}_id${suffix}`;
-          const adherenceSensorId = `sensor.${baseName}_adherence${suffix}`;
-          const dueSensorId = `binary_sensor.${baseName}_due${suffix}`;
-          const supplySensorId = `sensor.${baseName}_supply${suffix}`;
-          const lowSupplySensorId = `binary_sensor.${baseName}_low_supply${suffix}`;
+  _clockTime(hhmm) {
+    if (!hhmm) return "";
+    const [h, m] = hhmm.split(":").map(Number);
+    const d = new Date(2000, 0, 1, h, m);
+    return new Intl.DateTimeFormat(this._lang, { hour: "numeric", minute: "2-digit" }).format(d);
+  }
 
-          console.log(`Mapping ${entityId} -> ID sensor: ${idSensorId}`);
+  _num(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const n = Number(value);
+    return Number.isInteger(n) ? String(n) : n.toFixed(1);
+  }
 
-          const idSensor = this.hass.states[idSensorId];
-          const adherenceSensor = this.hass.states[adherenceSensorId];
-          const dueSensor = this.hass.states[dueSensorId];
-          const supplySensor = this.hass.states[supplySensorId];
-          const lowSupplySensor = this.hass.states[lowSupplySensorId];
+  _plural(n, word) {
+    return `${this._num(n)} ${word}${Number(n) === 1 ? "" : "s"}`;
+  }
 
-          // The actual medication ID should ALWAYS be from the ID sensor state (UUID)
-          // This is critical for duplicate medication names where entity IDs get _2, _3, etc
-          let actualMedicationId = idSensor?.state;
-
-          // Only fall back if ID sensor is truly unavailable, empty, or in error state
-          if (!actualMedicationId || actualMedicationId === "unknown" || actualMedicationId === "unavailable" || actualMedicationId === "null") {
-            // Fallback to medication_id in the status sensor attributes, then base ID as last resort
-            actualMedicationId = state.attributes.medication_id || `${baseName}${suffix}`;
-            console.warn("ID sensor unavailable for", entityId, "falling back to:", actualMedicationId);
-          }
-
-          console.log("Entity:", entityId, "Base:", baseName, "Suffix:", suffix, "Actual ID:", actualMedicationId, "ID Sensor:", idSensor?.state);
-
-          // Validate that we have a proper UUID (basic check)
-          const isUUID = actualMedicationId && actualMedicationId.length > 10 && actualMedicationId.includes('-');
-          if (!isUUID) {
-            console.warn("Warning: Medication ID doesn't look like a UUID:", actualMedicationId, "for entity:", entityId);
-          }
-
-          medications.push({
-            // Use the actual medication ID for service calls
-            id: actualMedicationId, // This should be a UUID (e.g., "12345678-1234-1234-1234-123456789abc")
-            displayId: idSensor?.state || actualMedicationId, // This is what we show to the user
-            name: state.attributes.medication_name,
-            status: state.state,
-            dosage: state.attributes.dosage,
-            frequency: state.attributes.frequency,
-            times: state.attributes.times || [],
-            adherence: adherenceSensor?.state || 0,
-            due: dueSensor?.state === "on",
-            start_date: state.attributes.start_date,
-            end_date: state.attributes.end_date,
-            notes: state.attributes.notes,
-            next_due: state.attributes.next_due,
-            last_taken: state.attributes.last_taken,
-            // Supply tracking fields - check if supply sensor is available (not unavailable/unknown)
-            supply_tracking_enabled: supplySensor && supplySensor.state !== "unavailable" && supplySensor.state !== "unknown",
-            current_supply: supplySensor?.state !== "unavailable" && supplySensor?.state !== "unknown" ? supplySensor?.state : null,
-            pills_per_dose: supplySensor?.attributes?.pills_per_dose || 1,
-            refill_reminder_threshold: supplySensor?.attributes?.refill_threshold_days || 7,
-            show_refill_on_calendar: supplySensor?.attributes?.show_refill_on_calendar || false,
-            days_remaining: supplySensor?.attributes?.days_remaining,
-            estimated_refill_date: supplySensor?.attributes?.estimated_refill_date,
-            low_supply: lowSupplySensor?.state === "on",
-            dose_history: state.attributes.dose_history || [],
-          });
-        }
+  _scheduleText(med) {
+    const times = (med.times || []).map((t) => this._clockTime(t)).join(", ");
+    switch (med.frequency) {
+      case "daily":
+        return `Daily at ${times || "—"}`;
+      case "every_n_hours":
+        return `Every ${this._plural(med.interval_hours, "hour")} from ${this._clockTime(med.times?.[0]) || "—"}`;
+      case "every_n_days":
+        return `Every ${this._plural(med.interval_days, "day")} at ${times || "—"}`;
+      case "weekly": {
+        const day = med.start_date ? this._weekday(med.start_date) : "";
+        return `Weekly${day ? ` on ${day}` : ""} at ${this._clockTime(med.times?.[0])}`;
       }
+      case "monthly": {
+        const dom = med.start_date ? Number(med.start_date.slice(8, 10)) : null;
+        return `Monthly${dom ? ` on day ${dom}` : ""} at ${this._clockTime(med.times?.[0])}`;
+      }
+      case "as_needed": {
+        const limits = [];
+        if (med.max_doses_per_day) limits.push(`max ${med.max_doses_per_day} per 24 h`);
+        if (med.min_hours_between) limits.push(`${this._num(med.min_hours_between)} h apart`);
+        return `As needed${limits.length ? ` · ${limits.join(", ")}` : ""}`;
+      }
+      default:
+        return med.frequency;
+    }
+  }
 
-      this._medications = medications;
-    } catch (error) {
-      console.error("Error loading medications:", error);
+  _weekday(isoDate) {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    return new Intl.DateTimeFormat(this._lang, { weekday: "long" }).format(new Date(y, m - 1, d));
+  }
+
+  _isActive(med) {
+    const today = this._dayKey(new Date().toISOString());
+    if (med.start_date && med.start_date > today) return false;
+    if (med.end_date && med.end_date < today) return false;
+    return true;
+  }
+
+  // ----------------------------------------------------------------- actions
+
+  async _call(service, data, success) {
+    this._busy = true;
+    try {
+      await this.hass.callService(DOMAIN, service, data);
+      if (success) this._showToast(success.message, success.undo);
+      return true;
+    } catch (err) {
+      this._showToast(`Something went wrong: ${err?.message || err}`);
+      return false;
     } finally {
-      this._loading = false;
-    }
-
-    // Force a re-render to update the UI
-    this.requestUpdate();
-  }
-
-  async _refreshMedications() {
-    // Manual refresh triggered by user
-    console.log("Manual refresh triggered");
-    await this._loadMedications();
-  }
-
-  async _takeMedication(medicationId) {
-    console.log("Taking medication with ID:", medicationId);
-    console.log("Current medications data:", this._medications);
-    try {
-      await this.hass.callService("medication_tracker", "take_medication", {
-        medication_id: medicationId,
-      });
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error taking medication:", error);
+      this._busy = false;
     }
   }
 
-  async _skipMedication(medicationId) {
-    console.log("Skipping medication with ID:", medicationId);
-    try {
-      await this.hass.callService("medication_tracker", "skip_medication", {
-        medication_id: medicationId,
-      });
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error skipping medication:", error);
-    }
+  _showToast(message, undo) {
+    clearTimeout(this._toastTimer);
+    this._toast = { message, undo };
+    this._toastTimer = setTimeout(() => (this._toast = null), undo ? 7000 : 4000);
   }
 
-  async _removeMedication(medicationId) {
-    console.log("Removing medication with ID:", medicationId);
-    if (!confirm("Are you sure you want to remove this medication?")) {
-      return;
-    }
-
-    try {
-      await this.hass.callService("medication_tracker", "remove_medication", {
-        medication_id: medicationId,
-      });
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error removing medication:", error);
-    }
-  }
-
-  _showAddMedicationDialog() {
-    this._showAddDialog = true;
-  }
-
-  _hideAddMedicationDialog() {
-    this._showAddDialog = false;
-    this._addFormTouched = false;
-    this._resetNewMedication();
-  }
-
-  _resetNewMedication() {
-    this._newMedication = {
-      name: "",
-      dosage: "",
-      frequency: "daily",
-      times: ["09:00"],
-      start_date: "",
-      end_date: "",
-      notes: "",
-      supply_tracking_enabled: false,
-      current_supply: "",
-      pills_per_dose: 1,
-      refill_reminder_threshold: 7,
-      show_refill_on_calendar: false,
-    };
-  }
-
-  _updateNewMedication(field, value) {
-    this._newMedication = { ...this._newMedication, [field]: value };
-    this.requestUpdate();
-  }
-
-  _addTime() {
-    this._newMedication = {
-      ...this._newMedication,
-      times: [...this._newMedication.times, "09:00"],
-    };
-  }
-
-  _removeTime(index) {
-    const times = [...this._newMedication.times];
-    times.splice(index, 1);
-    this._newMedication = { ...this._newMedication, times };
-  }
-
-  _updateTime(index, value) {
-    const times = [...this._newMedication.times];
-    times[index] = value;
-    this._newMedication = { ...this._newMedication, times };
-  }
-
-  async _saveMedication() {
-    // Validate required fields
-    if (!this._newMedication?.name || !this._newMedication?.dosage) {
-      this._addFormTouched = true;
-      this.requestUpdate();
-      return;
-    }
-
-    try {
-      const data = {
-        name: this._newMedication.name,
-        dosage: this._newMedication.dosage,
-        frequency: this._newMedication.frequency,
-        times: this._newMedication.times,
-        notes: this._newMedication.notes,
-      };
-
-      if (this._newMedication.start_date) {
-        data.start_date = this._newMedication.start_date;
-      }
-
-      if (this._newMedication.end_date) {
-        data.end_date = this._newMedication.end_date;
-      }
-
-      // Supply tracking fields
-      data.supply_tracking_enabled = this._newMedication.supply_tracking_enabled;
-      if (this._newMedication.supply_tracking_enabled) {
-        if (this._newMedication.current_supply !== "" && this._newMedication.current_supply !== null) {
-          data.current_supply = parseFloat(this._newMedication.current_supply);
-        }
-        data.pills_per_dose = parseFloat(this._newMedication.pills_per_dose) || 1;
-        data.refill_reminder_threshold = parseInt(this._newMedication.refill_reminder_threshold) || 7;
-        data.show_refill_on_calendar = this._newMedication.show_refill_on_calendar;
-      }
-
-      await this.hass.callService("medication_tracker", "add_medication", data);
-      this._hideAddMedicationDialog();
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error adding medication:", error);
-    }
-  }
-
-  _showEditMedicationDialog(medicationId) {
-    const medication = this._medications.find((med) => med.id === medicationId);
-    if (!medication) {
-      console.error("Medication not found:", medicationId);
-      return;
-    }
-
-    this._editMedicationId = medicationId;
-    this._editMedication = {
-      name: medication.name,
-      dosage: medication.dosage,
-      frequency: medication.frequency,
-      times: [...medication.times],
-      start_date: this._formatDateForInput(medication.start_date),
-      end_date: this._formatDateForInput(medication.end_date),
-      notes: medication.notes || "",
-      supply_tracking_enabled: medication.supply_tracking_enabled || false,
-      current_supply: medication.current_supply || "",
-      pills_per_dose: medication.pills_per_dose || 1,
-      refill_reminder_threshold: medication.refill_reminder_threshold || 7,
-      show_refill_on_calendar: medication.show_refill_on_calendar || false,
-    };
-    this._showEditDialog = true;
-  }
-
-  _hideEditMedicationDialog() {
-    this._showEditDialog = false;
-    this._editMedicationId = "";
-    this._editFormTouched = false;
-    this._resetEditMedication();
-  }
-
-  _resetEditMedication() {
-    this._editMedication = {
-      name: "",
-      dosage: "",
-      frequency: "daily",
-      times: ["09:00"],
-      start_date: "",
-      end_date: "",
-      notes: "",
-      supply_tracking_enabled: false,
-      current_supply: "",
-      pills_per_dose: 1,
-      refill_reminder_threshold: 7,
-      show_refill_on_calendar: false,
-    };
-  }
-
-  _updateEditMedication(field, value) {
-    this._editMedication = { ...this._editMedication, [field]: value };
-    this.requestUpdate();
-  }
-
-  _addEditTime() {
-    this._editMedication = {
-      ...this._editMedication,
-      times: [...this._editMedication.times, "09:00"],
-    };
-  }
-
-  _removeEditTime(index) {
-    const times = [...this._editMedication.times];
-    times.splice(index, 1);
-    this._editMedication = { ...this._editMedication, times };
-  }
-
-  _updateEditTime(index, value) {
-    const times = [...this._editMedication.times];
-    times[index] = value;
-    this._editMedication = { ...this._editMedication, times };
-  }
-
-  async _updateMedication() {
-    // Validate required fields
-    if (!this._editMedication?.name || !this._editMedication?.dosage) {
-      this._editFormTouched = true;
-      this.requestUpdate();
-      return;
-    }
-
-    try {
-      const data = {
-        medication_id: this._editMedicationId,
-        name: this._editMedication.name,
-        dosage: this._editMedication.dosage,
-        frequency: this._editMedication.frequency,
-        times: this._editMedication.times,
-        notes: this._editMedication.notes,
-      };
-
-      if (this._editMedication.start_date) {
-        data.start_date = this._editMedication.start_date;
-      }
-
-      if (this._editMedication.end_date) {
-        data.end_date = this._editMedication.end_date;
-      }
-
-      // Supply tracking fields
-      data.supply_tracking_enabled = this._editMedication.supply_tracking_enabled;
-      if (this._editMedication.supply_tracking_enabled) {
-        if (this._editMedication.current_supply !== "" && this._editMedication.current_supply !== null) {
-          data.current_supply = parseFloat(this._editMedication.current_supply);
-        }
-        data.pills_per_dose = parseFloat(this._editMedication.pills_per_dose) || 1;
-        data.refill_reminder_threshold = parseInt(this._editMedication.refill_reminder_threshold) || 7;
-        data.show_refill_on_calendar = this._editMedication.show_refill_on_calendar;
-      }
-
-      await this.hass.callService("medication_tracker", "update_medication", data);
-      this._hideEditMedicationDialog();
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error updating medication:", error);
-    }
-  }
-
-  // Refill dialog methods
-  _openRefillDialog(medicationId) {
-    this._refillMedicationId = medicationId;
-    this._refillAmount = 30;
-    this._showRefillDialog = true;
-  }
-
-  _hideRefillDialog() {
-    this._showRefillDialog = false;
-    this._refillMedicationId = "";
-    this._refillAmount = 30;
-  }
-
-  async _refillMedication() {
-    try {
-      await this.hass.callService("medication_tracker", "refill_medication", {
-        medication_id: this._refillMedicationId,
-        refill_amount: parseFloat(this._refillAmount),
-      });
-      this._hideRefillDialog();
-      // Event subscription will automatically update the UI
-    } catch (error) {
-      console.error("Error refilling medication:", error);
-    }
-  }
-
-  _openUpdateSupplyDialog(medicationId) {
-    const medication = this._medications.find(m => m.id === medicationId);
-    this._updateSupplyMedicationId = medicationId;
-    this._updateSupplyAmount = parseFloat(medication?.current_supply) || 0;
-    this._showUpdateSupplyDialog = true;
-  }
-
-  _hideUpdateSupplyDialog() {
-    this._showUpdateSupplyDialog = false;
-    this._updateSupplyMedicationId = "";
-    this._updateSupplyAmount = 0;
-  }
-
-  async _updateSupply() {
-    try {
-      await this.hass.callService("medication_tracker", "update_supply", {
-        medication_id: this._updateSupplyMedicationId,
-        current_supply: parseFloat(this._updateSupplyAmount),
-      });
-      this._hideUpdateSupplyDialog();
-    } catch (error) {
-      console.error("Error updating supply:", error);
-    }
-  }
-
-  _openHistoryDialog(medicationId) {
-    const medication = this._medications.find(m => m.id === medicationId);
-    if (!medication) return;
-    this._historyMedication = medication;
-    // Default backfill datetime to yesterday at the first scheduled time
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const timeStr = medication.times?.[0] || "09:00";
-    const [hours, minutes] = timeStr.split(":").map(Number);
-    yesterday.setHours(hours, minutes, 0, 0);
-    this._backfillDatetime = yesterday.toISOString().slice(0, 16);
-    this._showHistoryDialog = true;
-  }
-
-  _hideHistoryDialog() {
-    this._showHistoryDialog = false;
-    this._historyMedication = null;
-    this._backfillDatetime = "";
-  }
-
-  async _deleteDose(medicationId, timestampIso) {
-    if (!confirm("Delete this dose record? If it was taken, the supply will be restored.")) return;
-    try {
-      await this.hass.callService("medication_tracker", "delete_dose", {
-        medication_id: medicationId,
-        timestamp: timestampIso,
-      });
-      await this._loadMedications();
-      const updated = this._medications.find(m => m.id === medicationId);
-      if (updated) this._historyMedication = updated;
-    } catch (error) {
-      console.error("Error deleting dose:", error);
-    }
-  }
-
-  async _backfillDose() {
-    if (!this._historyMedication || !this._backfillDatetime) return;
-    try {
-      await this.hass.callService("medication_tracker", "take_medication", {
-        medication_id: this._historyMedication.id,
-        datetime: new Date(this._backfillDatetime).toISOString(),
-      });
-      // Reload so history updates
-      await this._loadMedications();
-      // Refresh the open dialog data
-      const updated = this._medications.find(m => m.id === this._historyMedication.id);
-      if (updated) this._historyMedication = updated;
-    } catch (error) {
-      console.error("Error backfilling dose:", error);
-    }
-  }
-
-  _toggleSuppliesOverview() {
-    this._showSuppliesOverview = !this._showSuppliesOverview;
-  }
-
-  _getMedicationsWithSupply() {
-    if (!this._medications || !Array.isArray(this._medications)) {
-      return [];
-    }
-    return this._medications.filter(med => med.supply_tracking_enabled);
-  }
-
-  _getStatusClass(status) {
-    return `medication-status status-${status.replace("_", "-")}`;
-  }
-
-  _formatNumber(value) {
-    if (value == null) return '0';
-    const num = Number(value);
-    if (isNaN(num)) return '0';
-    return Number.isInteger(num) ? num : num.toFixed(1);
-  }
-
-  _formatDate(dateString) {
-    if (!dateString) return "—";
-    return new Date(dateString).toLocaleDateString();
-  }
-
-  _formatTime(timeString) {
-    if (!timeString) return "—";
-    return new Date(timeString).toLocaleString();
-  }
-
-  _formatDateForInput(dateValue) {
-    if (!dateValue) return "";
-
-    // Handle different date formats that might come from the backend
-    let date;
-    if (typeof dateValue === 'string') {
-      // If it's already a string, try to parse it
-      if (dateValue.includes('T')) {
-        // It's a datetime string, extract just the date part
-        date = new Date(dateValue);
-      } else if (dateValue.match(/^\d{4}-\d{2}-\d{2}$/)) {
-        // It's already in YYYY-MM-DD format
-        return dateValue;
-      } else {
-        // Try to parse as date
-        date = new Date(dateValue);
-      }
-    } else if (dateValue instanceof Date) {
-      date = dateValue;
-    } else {
-      // Unknown format, return empty
-      return "";
-    }
-
-    // Convert to YYYY-MM-DD format for HTML date input
-    if (date && !isNaN(date.getTime())) {
-      return date.getFullYear() + '-' +
-             String(date.getMonth() + 1).padStart(2, '0') + '-' +
-             String(date.getDate()).padStart(2, '0');
-    }
-
-    return "";
-  }
-
-  _renderSuppliesOverview() {
-    const medicationsWithSupply = this._getMedicationsWithSupply();
-
-    // Don't show the section if no medications have supply tracking
-    if (medicationsWithSupply.length === 0) {
-      return '';
-    }
-
-    // Sort by days remaining (lowest first) to show most urgent at top
-    const sortedMedications = [...medicationsWithSupply].sort((a, b) => {
-      const aDays = a.days_remaining ?? Infinity;
-      const bDays = b.days_remaining ?? Infinity;
-      return aDays - bDays;
+  async _take(med, when) {
+    const data = { medication_id: med.id };
+    if (when) data.datetime = when;
+    const ok = await this._call("take_medication", data, {
+      message: `${med.name} marked as taken`,
+      undo: () => this._undoLatest(med.id),
     });
+    return ok;
+  }
 
+  async _skip(med) {
+    await this._call(
+      "skip_medication",
+      { medication_id: med.id },
+      { message: `${med.name} skipped`, undo: () => this._undoLatest(med.id) }
+    );
+  }
+
+  async _undoLatest(medId) {
+    this._toast = null;
+    const med = this._med(medId);
+    const latest = med?.history?.[0];
+    if (!latest) return;
+    await this._call("delete_dose", { medication_id: medId, timestamp: latest.timestamp }, { message: "Undone" });
+  }
+
+  async _undoRecord(med, timestamp) {
+    await this._call("delete_dose", { medication_id: med.id, timestamp }, { message: `${med.name} undone` });
+  }
+
+  async _takePrn(med) {
+    if (med.prn && !med.prn.can_take) {
+      const until = med.prn.next_allowed ? ` until ${this._time(med.prn.next_allowed)}` : "";
+      this._confirm({
+        title: `Take ${med.name} anyway?`,
+        text: `Your limit says to wait${until}. Only take it if you're sure.`,
+        action: "Take anyway",
+        danger: true,
+        run: () => this._take(med),
+      });
+      return;
+    }
+    await this._take(med);
+  }
+
+  _confirm(options) {
+    this._dialog = { type: "confirm", ...options };
+  }
+
+  async _runConfirm() {
+    const dialog = this._dialog;
+    this._dialog = null;
+    await dialog.run();
+  }
+
+  // ------------------------------------------------------------------ render
+
+  render() {
     return html`
-      <div class="supplies-overview">
-        <div class="supplies-header" @click=${this._toggleSuppliesOverview}>
-          <h3 class="supplies-title">
-            <ha-icon icon="mdi:pill-multiple"></ha-icon>
-            Supplies Overview
-          </h3>
-          <ha-icon
-            icon="mdi:chevron-down"
-            class="supplies-toggle ${this._showSuppliesOverview ? '' : 'collapsed'}"
-          ></ha-icon>
-        </div>
-
-        ${this._showSuppliesOverview ? html`
-          <div class="supplies-content">
-            <table class="supplies-table">
-              <thead>
-                <tr>
-                  <th>Medication</th>
-                  <th>Supply</th>
-                  <th>Days Left</th>
-                  <th>Refill By</th>
-                  <th>Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                ${sortedMedications.map(med => html`
-                  <tr>
-                    <td><strong>${med.name}</strong></td>
-                    <td>${this._formatNumber(med.current_supply)} units</td>
-                    <td class="${med.low_supply ? 'supply-status-low' : ''}">
-                      ${med.days_remaining != null ? this._formatNumber(med.days_remaining) : '—'}
-                    </td>
-                    <td>${med.estimated_refill_date ? this._formatDate(med.estimated_refill_date) : '—'}</td>
-                    <td>
-                      <span class="supply-badge ${med.low_supply ? 'supply-badge-low' : 'supply-badge-ok'}">
-                        ${med.low_supply ? html`<ha-icon icon="mdi:alert"></ha-icon> Low` : 'OK'}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        class="refill-button-small"
-                        @click=${() => this._openRefillDialog(med.id)}
-                        title="Refill ${med.name}"
-                      >
-                        <ha-icon icon="mdi:plus"></ha-icon>
-                        Refill
-                      </button>
-                    </td>
-                  </tr>
-                `)}
-              </tbody>
-            </table>
-          </div>
-        ` : ''}
+      <div class="app ${this.narrow ? "narrow" : ""}">
+        ${this._renderHeader()}
+        <main>
+          ${this._error
+            ? html`<div class="card notice error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._error}</div>`
+            : !this._data
+            ? html`<div class="loading">Loading medications…</div>`
+            : !this._data.loaded
+            ? this._renderNotLoaded()
+            : this._tab === "today"
+            ? this._renderToday()
+            : this._tab === "medications"
+            ? this._renderMedications()
+            : this._renderInsights()}
+        </main>
+        ${this._renderDialog()} ${this._renderToast()}
       </div>
     `;
   }
 
-  render() {
+  _renderHeader() {
+    const tabs = [
+      ["today", "Today", "mdi:calendar-today"],
+      ["medications", "Medications", "mdi:pill-multiple"],
+      ["insights", "Insights", "mdi:chart-box-outline"],
+    ];
     return html`
-
-
-            <div class="header">
-              <div class="toolbar">
-                <ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>
-                <div class="main-title">
-                  Medication Tracker
-                </div>
-              </div>
-              <div class="header-buttons">
-                <button class="add-button" @click=${this._showAddMedicationDialog}>
-                  <ha-icon icon="mdi:plus"></ha-icon>
-                  Add Medication
-                </button>
-              </div>
-            </div>
-
-      ${this._renderSuppliesOverview()}
-
-      ${this._loading
-        ? html`<div class="loading">Loading medications...</div>`
-        : this._medications.length === 0
-          ? html`
-            <div class="empty-state">
-              <div class="empty-icon">💊</div>
-              <h3>No medications found</h3>
-              <p>Click "Add Medication" to get started.</p>
-            </div>
-          `
-          : html`
-            <div class="medications-grid">
-              ${this._medications.map(
-            (med) => html`
-                  <div class="medication-card">
-                    <div class="medication-header">
-                      <h3 class="medication-name">${med.name}</h3>
-                      <span class="medication-id">${med.displayId}</span>
-                    </div>
-
-                    <div class="medication-details">
-                      <div class="medication-detail">
-                        <span class="detail-label">Status:</span>
-                        <span class="${this._getStatusClass(med.status)}"
-                          >${med.status.replace("_", " ")}</span
-                        >
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Dosage:</span>
-                        <span class="detail-value">${med.dosage}</span>
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Frequency:</span>
-                        <span class="detail-value">${med.frequency}</span>
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Times:</span>
-                        <span class="detail-value"
-                          >${med.times.join(", ") || "—"}</span
-                        >
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Adherence:</span>
-                        <span class="detail-value">${med.adherence}%</span>
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Next Due:</span>
-                        <span class="detail-value"
-                          >${this._formatTime(med.next_due)}</span
-                        >
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Last Taken:</span>
-                        <span class="detail-value"
-                          >${this._formatTime(med.last_taken)}</span
-                        >
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">Start Date:</span>
-                        <span class="detail-value"
-                          >${this._formatDate(med.start_date)}</span
-                        >
-                      </div>
-                      <div class="medication-detail">
-                        <span class="detail-label">End Date:</span>
-                        <span class="detail-value"
-                          >${this._formatDate(med.end_date)}</span
-                        >
-                      </div>
-
-                      ${med.supply_tracking_enabled
-                ? html`
-                        <div class="supply-section">
-                          <div class="medication-detail">
-                            <span class="detail-label">Current Supply:</span>
-                            <span class="detail-value ${med.low_supply ? 'low-supply-value' : ''}">${this._formatNumber(med.current_supply)} units</span>
-                          </div>
-                          <div class="medication-detail">
-                            <span class="detail-label">Days Remaining:</span>
-                            <span class="detail-value">${med.days_remaining != null ? this._formatNumber(med.days_remaining) : '—'}</span>
-                          </div>
-                          ${med.estimated_refill_date
-                    ? html`
-                            <div class="medication-detail">
-                              <span class="detail-label">Refill By:</span>
-                              <span class="detail-value">${this._formatDate(med.estimated_refill_date)}</span>
-                            </div>
-                          `
-                    : ''}
-                          ${med.low_supply
-                    ? html`
-                            <div class="low-supply-warning">
-                              <ha-icon icon="mdi:alert"></ha-icon>
-                              Low Supply - Refill Needed
-                            </div>
-                          `
-                    : ''}
-                        </div>
-                      `
-                : ''}
-                    </div>
-
-                    <div class="medication-actions">
-                        ${med.due
-                ? html`
-                              <button
-                                class="action-button take-button"
-                                @click=${() => this._takeMedication(med.id)}
-                              >
-                                Take
-                              </button>
-                              <button
-                                class="action-button skip-button"
-                                @click=${() => this._skipMedication(med.id)}
-                              >
-                                Skip
-                              </button>
-                            `
-                : html`
-                              <button
-                                class="action-button take-button"
-                                @click=${() => this._takeMedication(med.id)}
-                              >
-                                Take
-                              </button>
-                            `}
-                        ${med.supply_tracking_enabled
-                ? html`
-                              <button
-                                class="action-button refill-button"
-                                @click=${() => this._openRefillDialog(med.id)}
-                                title="Refill medication (add to supply)"
-                              >
-                                <ha-icon icon="mdi:pill-multiple"></ha-icon>
-                              </button>
-                              <button
-                                class="action-button edit-button"
-                                @click=${() => this._openUpdateSupplyDialog(med.id)}
-                                title="Set exact supply count"
-                              >
-                                <ha-icon icon="mdi:counter"></ha-icon>
-                              </button>
-                            `
-                : ''}
-                        <button
-                          class="action-button edit-button"
-                          @click=${() => this._showEditMedicationDialog(med.id)}
-                          title="Edit medication"
-                        >
-                          <ha-icon icon="mdi:pencil"></ha-icon>
-                        </button>
-                        <button
-                          class="action-button edit-button"
-                          @click=${() => this._openHistoryDialog(med.id)}
-                          title="View dose history"
-                        >
-                          <ha-icon icon="mdi:history"></ha-icon>
-                        </button>
-                        <button
-                          class="action-button remove-button"
-                          @click=${() => this._removeMedication(med.id)}
-                          title="Remove medication"
-                        >
-                          <ha-icon icon="mdi:delete"></ha-icon>
-                        </button>
-                    </div>
-                  </div>
-                `
+      <header>
+        <div class="toolbar">
+          ${this.narrow
+            ? html`<button class="icon-btn" title="Menu" @click=${this._toggleMenu}>
+                <ha-icon icon="mdi:menu"></ha-icon>
+              </button>`
+            : nothing}
+          <div class="title">Medications</div>
+          <button class="btn primary" @click=${() => this._openEditor()}>
+            <ha-icon icon="mdi:plus"></ha-icon><span>Add</span>
+          </button>
+        </div>
+        <nav class="tabs" role="tablist">
+          ${tabs.map(
+            ([id, label, icon]) => html`<button
+              role="tab"
+              aria-selected=${this._tab === id}
+              class=${this._tab === id ? "active" : ""}
+              @click=${() => (this._tab = id)}
+            >
+              <ha-icon icon=${icon}></ha-icon><span>${label}</span>
+            </button>`
           )}
+        </nav>
+      </header>
+    `;
+  }
+
+  _toggleMenu() {
+    this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+  }
+
+  _renderNotLoaded() {
+    return html`<div class="empty card">
+      <ha-icon icon="mdi:puzzle-outline"></ha-icon>
+      <h2>Medication Tracker isn't set up</h2>
+      <p>Add the integration under Settings → Devices & services, then come back here.</p>
+    </div>`;
+  }
+
+  // ------------------------------------------------------------------- today
+
+  _todayEntries() {
+    const entries = [];
+    for (const med of this._meds) {
+      for (const slot of med.today || []) entries.push({ med, slot });
+    }
+    entries.sort((a, b) => new Date(a.slot.scheduled) - new Date(b.slot.scheduled));
+    return entries;
+  }
+
+  _renderToday() {
+    const entries = this._todayEntries();
+    const prn = this._meds.filter((m) => m.frequency === "as_needed" && this._isActive(m));
+    const low = this._meds.filter((m) => m.supply?.enabled && m.supply.low);
+
+    if (!this._meds.length) return this._renderFirstRun();
+
+    const groups = PERIODS.map(([id, label, icon, from, to]) => ({
+      id,
+      label,
+      icon,
+      items: entries.filter(({ slot }) => {
+        let h = this._hourOf(slot.scheduled);
+        if (h < 5) h += 24;
+        return h >= from && h < to;
+      }),
+    })).filter((g) => g.items.length);
+
+    return html`
+      ${this._renderSummary(entries)}
+      ${low.length ? this._renderRefillAlerts(low) : nothing}
+      ${groups.length
+        ? groups.map(
+            (g) => html`<section class="period">
+              <h3><ha-icon icon=${g.icon}></ha-icon>${g.label}</h3>
+              <div class="dose-list">${g.items.map(({ med, slot }) => this._renderDose(med, slot))}</div>
+            </section>`
+          )
+        : html`<div class="card empty small">
+            <ha-icon icon="mdi:check-circle-outline"></ha-icon>
+            <p>No scheduled doses today.</p>
+          </div>`}
+      ${prn.length
+        ? html`<section class="period">
+            <h3><ha-icon icon="mdi:hand-heart-outline"></ha-icon>As needed</h3>
+            <div class="dose-list">${prn.map((m) => this._renderPrn(m))}</div>
+          </section>`
+        : nothing}
+    `;
+  }
+
+  _renderFirstRun() {
+    return html`<div class="empty card">
+      <ha-icon icon="mdi:pill"></ha-icon>
+      <h2>No medications yet</h2>
+      <p>Add your first medication to start tracking doses, reminders and refills.</p>
+      <button class="btn primary" @click=${() => this._openEditor()}>
+        <ha-icon icon="mdi:plus"></ha-icon><span>Add medication</span>
+      </button>
+    </div>`;
+  }
+
+  _renderSummary(entries) {
+    const total = entries.length;
+    const taken = entries.filter((e) => e.slot.status === "taken").length;
+    const handled = entries.filter((e) => ["taken", "skipped"].includes(e.slot.status)).length;
+    const pct = total ? Math.round((taken / total) * 100) : 0;
+    const now = Date.now();
+    const next = entries.find((e) => ["due", "overdue", "upcoming"].includes(e.slot.status));
+    const attention = entries.filter((e) => ["due", "overdue"].includes(e.slot.status)).length;
+    const r = 34;
+    const circumference = 2 * Math.PI * r;
+    const reminders = this._data.reminders || {};
+
+    let headline;
+    if (!total) headline = "Nothing scheduled today";
+    else if (handled === total) headline = taken === total ? "All done for today" : "All doses handled";
+    else if (attention) headline = `${attention} dose${attention === 1 ? "" : "s"} need${attention === 1 ? "s" : ""} attention`;
+    else headline = "You're on track";
+
+    return html`<div class="card summary">
+      <div class="ring" role="img" aria-label="${taken} of ${total} doses taken">
+        <svg viewBox="0 0 80 80">
+          <circle class="track" cx="40" cy="40" r=${r}></circle>
+          <circle
+            class="value"
+            cx="40"
+            cy="40"
+            r=${r}
+            stroke-dasharray=${circumference}
+            stroke-dashoffset=${circumference * (1 - (total ? taken / total : 0))}
+          ></circle>
+        </svg>
+        <div class="ring-label"><strong>${taken}</strong><span>of ${total}</span></div>
+      </div>
+      <div class="summary-text">
+        <div class="headline">${headline}</div>
+        <div class="sub">
+          ${next
+            ? html`Next: <strong>${next.med.name}</strong> ${new Date(next.slot.scheduled) <= now ? "now" : `at ${this._time(next.slot.scheduled)}`}`
+            : total
+            ? html`${pct}% of today's doses taken`
+            : html`Enjoy your day`}
+        </div>
+        <a class="reminder-chip ${reminders.enabled ? "on" : ""}" href="/config/integrations/integration/${DOMAIN}">
+          <ha-icon icon=${reminders.enabled ? "mdi:bell-ring-outline" : "mdi:bell-off-outline"}></ha-icon>
+          ${reminders.enabled ? "Phone reminders on" : "Set up phone reminders"}
+        </a>
+      </div>
+    </div>`;
+  }
+
+  _renderRefillAlerts(meds) {
+    return html`<div class="alerts">
+      ${meds.map(
+        (m) => html`<div class="card alert">
+          <ha-icon icon="mdi:package-variant"></ha-icon>
+          <div class="alert-text">
+            <strong>Refill ${m.name}</strong>
+            <span>${this._num(m.supply.current)} left${m.supply.days_remaining != null ? ` · about ${this._plural(m.supply.days_remaining, "day")}` : ""}</span>
+          </div>
+          <button class="btn" @click=${() => this._openRefill(m)}>Refill</button>
+        </div>`
+      )}
+    </div>`;
+  }
+
+  _renderDose(med, slot) {
+    const status = slot.status;
+    const done = status === "taken" || status === "skipped";
+    const detail =
+      status === "taken"
+        ? `Taken at ${this._time(slot.record_timestamp)}`
+        : status === "skipped"
+        ? `Skipped at ${this._time(slot.record_timestamp)}`
+        : med.dosage;
+    return html`<div class="card dose status-${status}">
+      <div class="dose-time">
+        <span>${this._time(slot.scheduled)}</span>
+        <span class="chip ${status}">${SLOT_LABELS[status] || status}</span>
+      </div>
+      <div class="dose-body">
+        <div class="dose-name">${med.name}</div>
+        <div class="dose-detail">${done ? html`${med.dosage} · ${detail}` : detail}</div>
+        ${med.notes && !done ? html`<div class="dose-notes">${med.notes}</div>` : nothing}
+      </div>
+      <div class="dose-actions">
+        ${done
+          ? html`<button class="btn text" ?disabled=${this._busy} @click=${() => this._undoRecord(med, slot.record_timestamp)}>
+              <ha-icon icon="mdi:undo"></ha-icon><span>Undo</span>
+            </button>`
+          : status === "missed"
+          ? html`<button class="btn" ?disabled=${this._busy} @click=${() => this._take(med, slot.scheduled)}>Log dose</button>`
+          : html`
+              <button class="btn text" ?disabled=${this._busy} @click=${() => this._skip(med)}>Skip</button>
+              <button class="btn primary" ?disabled=${this._busy} @click=${() => this._take(med)}>
+                <ha-icon icon="mdi:check"></ha-icon><span>Take</span>
+              </button>
+            `}
+      </div>
+    </div>`;
+  }
+
+  _renderPrn(med) {
+    const prn = med.prn || {};
+    const parts = [];
+    if (prn.max_doses_per_day) parts.push(`${prn.taken_24h} of ${prn.max_doses_per_day} in 24 h`);
+    else if (prn.taken_24h) parts.push(`${prn.taken_24h} in the last 24 h`);
+    if (med.last_taken) parts.push(`last ${this._dateTime(med.last_taken)}`);
+    const blocked = prn.can_take === false;
+    return html`<div class="card dose prn ${blocked ? "blocked" : ""}">
+      <div class="dose-time">
+        <ha-icon icon="mdi:pill"></ha-icon>
+      </div>
+      <div class="dose-body">
+        <div class="dose-name">${med.name}</div>
+        <div class="dose-detail">${med.dosage}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>
+        ${blocked && prn.next_allowed
+          ? html`<div class="dose-notes warn">Next dose allowed at ${this._time(prn.next_allowed)}</div>`
+          : nothing}
+      </div>
+      <div class="dose-actions">
+        <button class="btn ${blocked ? "" : "primary"}" ?disabled=${this._busy} @click=${() => this._takePrn(med)}>
+          <ha-icon icon="mdi:check"></ha-icon><span>Take</span>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  // ------------------------------------------------------------- medications
+
+  _renderMedications() {
+    if (!this._meds.length) return this._renderFirstRun();
+    const active = this._meds.filter((m) => this._isActive(m));
+    const inactive = this._meds.filter((m) => !this._isActive(m));
+    return html`
+      <div class="grid">${active.map((m) => this._renderMedCard(m))}</div>
+      ${inactive.length
+        ? html`<h3 class="section-title">Not active</h3>
+            <div class="grid">${inactive.map((m) => this._renderMedCard(m))}</div>`
+        : nothing}
+    `;
+  }
+
+  _renderMedCard(med) {
+    const supply = med.supply || {};
+    const active = this._isActive(med);
+    const fill =
+      supply.enabled && supply.days_remaining != null
+        ? Math.max(4, Math.min(100, (supply.days_remaining / Math.max(supply.threshold_days * 3, 1)) * 100))
+        : 0;
+    return html`<div class="card med ${active ? "" : "inactive"}">
+      <div class="med-head">
+        <div class="med-icon"><ha-icon icon=${med.frequency === "as_needed" ? "mdi:hand-heart-outline" : "mdi:pill"}></ha-icon></div>
+        <div class="med-title">
+          <div class="med-name">${med.name}</div>
+          <div class="med-dosage">${med.dosage}</div>
+        </div>
+        ${active && med.frequency !== "as_needed"
+          ? html`<span class="chip ${med.status}">${STATUS_LABELS[med.status] || med.status}</span>`
+          : !active
+          ? html`<span class="chip">${med.end_date && med.end_date < this._dayKey(new Date().toISOString()) ? "Ended" : "Starts " + this._date(med.start_date)}</span>`
+          : nothing}
+      </div>
+      <div class="med-schedule"><ha-icon icon="mdi:clock-outline"></ha-icon>${this._scheduleText(med)}</div>
+      ${med.next_due && med.frequency !== "as_needed" && active
+        ? html`<div class="med-line"><ha-icon icon="mdi:calendar-arrow-right"></ha-icon>Next ${this._dateTime(med.next_due)}</div>`
+        : nothing}
+      ${med.last_taken
+        ? html`<div class="med-line"><ha-icon icon="mdi:history"></ha-icon>Last taken ${this._dateTime(med.last_taken)}</div>`
+        : nothing}
+      ${!med.reminders_enabled && med.frequency !== "as_needed"
+        ? html`<div class="med-line muted"><ha-icon icon="mdi:bell-off-outline"></ha-icon>Reminders off</div>`
+        : nothing}
+      ${med.notes ? html`<div class="med-notes">${med.notes}</div>` : nothing}
+      ${supply.enabled
+        ? html`<div class="supply ${supply.low ? "low" : ""}">
+            <div class="supply-row">
+              <span><strong>${this._num(supply.current)}</strong> left</span>
+              <span>${supply.days_remaining != null ? `~${this._plural(supply.days_remaining, "day")}` : ""}</span>
             </div>
-          `}
+            <div class="bar"><div style="width:${fill}%"></div></div>
+            ${supply.estimated_refill_date ? html`<div class="supply-row muted"><span>Refill by ${this._date(supply.estimated_refill_date)}</span></div>` : nothing}
+          </div>`
+        : nothing}
+      ${med.frequency !== "as_needed" && med.stats
+        ? html`<div class="med-stats">
+            <div><strong>${med.stats.rate_7d == null ? "—" : `${Math.round(med.stats.rate_7d)}%`}</strong><span>7 days</span></div>
+            <div><strong>${med.stats.rate_30d == null ? "—" : `${Math.round(med.stats.rate_30d)}%`}</strong><span>30 days</span></div>
+            <div><strong>${med.stats.streak ?? 0}</strong><span>day streak</span></div>
+          </div>`
+        : nothing}
+      <div class="med-actions">
+        <button class="btn text" @click=${() => this._openEditor(med)}><ha-icon icon="mdi:pencil-outline"></ha-icon><span>Edit</span></button>
+        <button class="btn text" @click=${() => this._openHistory(med)}><ha-icon icon="mdi:history"></ha-icon><span>History</span></button>
+        ${supply.enabled
+          ? html`<button class="btn text" @click=${() => this._openRefill(med)}><ha-icon icon="mdi:package-variant-plus"></ha-icon><span>Refill</span></button>`
+          : nothing}
+      </div>
+    </div>`;
+  }
 
-      ${this._showAddDialog
-        ? html`
-            <div class="dialog-overlay" @click=${this._hideAddMedicationDialog}>
-              <div class="dialog" @click=${(e) => e.stopPropagation()}>
-                <div class="dialog-header">
-                  <h2 class="dialog-title">Add New Medication</h2>
-                  <button
-                    class="close-button"
-                    @click=${this._hideAddMedicationDialog}
-                  >
-                    ×
-                  </button>
-                </div>
+  // ---------------------------------------------------------------- insights
 
-                <div class="form-field">
-                  <label class="form-label required">Name</label>
-                  <input
-                    class="form-input ${this._addFormTouched && !this._newMedication?.name ? 'invalid' : ''}"
-                    type="text"
-                    .value=${this._newMedication.name}
-                    @input=${(e) =>
-            this._updateNewMedication("name", e.target.value)}
-                    placeholder="e.g., Vitamin D"
-                    required
-                  />
-                </div>
+  _renderInsights() {
+    const scheduled = this._meds.filter((m) => m.frequency !== "as_needed");
+    const prn = this._meds.filter((m) => m.frequency === "as_needed");
+    if (!this._meds.length) return this._renderFirstRun();
 
-                <div class="form-field">
-                  <label class="form-label required">Dosage</label>
-                  <input
-                    class="form-input ${this._addFormTouched && !this._newMedication?.dosage ? 'invalid' : ''}"
-                    type="text"
-                    .value=${this._newMedication.dosage}
-                    @input=${(e) =>
-            this._updateNewMedication("dosage", e.target.value)}
-                    placeholder="e.g., 1000 IU, 2 tablets"
-                    required
-                  />
-                </div>
+    let taken = 0;
+    let resolved = 0;
+    let missed = 0;
+    for (const m of scheduled) {
+      taken += m.stats.taken_30d;
+      missed += m.stats.missed_30d;
+      resolved += m.stats.taken_30d + m.stats.skipped_30d + m.stats.missed_30d;
+    }
+    const overall = resolved ? Math.round((taken / resolved) * 100) : null;
 
-                <div class="form-field">
-                  <label class="form-label">Frequency</label>
-                  <select
-                    class="form-select"
-                    .value=${this._newMedication.frequency}
-                    @change=${(e) =>
-            this._updateNewMedication("frequency", e.target.value)}
-                  >
-                    <option value="daily">Daily</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="as_needed">As Needed</option>
-                  </select>
-                </div>
+    return html`
+      <div class="card overview">
+        <div class="big">${overall == null ? "—" : `${overall}%`}</div>
+        <div>
+          <div class="headline">30-day adherence</div>
+          <div class="sub">${taken} doses taken · ${missed} missed across ${this._plural(scheduled.length, "medication")}</div>
+        </div>
+      </div>
+      ${scheduled.map((m) => this._renderInsightRow(m))}
+      ${prn.length
+        ? html`<h3 class="section-title">As needed · last 30 days</h3>
+            ${prn.map((m) => this._renderPrnInsight(m))}`
+        : nothing}
+      <div class="legend">
+        <span><i class="cell full"></i>All taken</span>
+        <span><i class="cell partial"></i>Some taken</span>
+        <span><i class="cell skipped"></i>Skipped</span>
+        <span><i class="cell missed"></i>Missed</span>
+        <span><i class="cell none"></i>Nothing due</span>
+      </div>
+    `;
+  }
 
-                <div class="form-field">
-                  <label class="form-label">Times</label>
-                  ${this._newMedication.times.map(
-              (time, index) => html`
-                      <div class="times-input">
-                        <input
-                          class="form-input"
-                          type="time"
-                          .value=${time}
-                          @input=${(e) =>
-                  this._updateTime(index, e.target.value)}
-                        />
-                        ${this._newMedication.times.length > 1
-                  ? html`
-                              <button
-                                class="remove-time-button"
-                                @click=${() => this._removeTime(index)}
-                              >
-                                Remove
-                              </button>
-                            `
-                  : ""}
-                      </div>
-                    `
+  _cellClass(day) {
+    if (!day.expected) return "none";
+    const resolved = day.taken + day.skipped + day.missed;
+    if (day.taken === day.expected) return "full";
+    if (day.missed && !day.taken) return "missed";
+    if (day.taken) return "partial";
+    if (day.skipped && !day.missed) return "skipped";
+    if (!resolved) return "pending";
+    return "missed";
+  }
+
+  _renderInsightRow(med) {
+    const s = med.stats;
+    return html`<div class="card insight">
+      <div class="insight-head">
+        <div>
+          <div class="med-name">${med.name}</div>
+          <div class="med-dosage">${this._scheduleText(med)}</div>
+        </div>
+        <div class="insight-rate">${s.rate_30d == null ? "—" : `${Math.round(s.rate_30d)}%`}</div>
+      </div>
+      <div class="strip">
+        ${s.daily.map(
+          (day) => html`<i
+            class="cell ${this._cellClass(day)}"
+            title="${this._date(day.date)}: ${day.expected ? `${day.taken}/${day.expected} taken${day.missed ? `, ${day.missed} missed` : ""}${day.skipped ? `, ${day.skipped} skipped` : ""}` : "nothing due"}"
+          ></i>`
+        )}
+      </div>
+      <div class="insight-foot">
+        <span>7 days: <strong>${s.rate_7d == null ? "—" : `${Math.round(s.rate_7d)}%`}</strong></span>
+        <span>🔥 <strong>${s.streak ?? 0}</strong> day streak</span>
+        <span>${s.taken_30d} taken · ${s.skipped_30d} skipped · ${s.missed_30d} missed</span>
+      </div>
+    </div>`;
+  }
+
+  _renderPrnInsight(med) {
+    const max = Math.max(1, ...med.stats.daily.map((d) => d.taken));
+    const total = med.stats.daily.reduce((sum, d) => sum + d.taken, 0);
+    return html`<div class="card insight">
+      <div class="insight-head">
+        <div>
+          <div class="med-name">${med.name}</div>
+          <div class="med-dosage">${this._plural(total, "dose")} in 30 days</div>
+        </div>
+      </div>
+      <div class="bars">
+        ${med.stats.daily.map(
+          (d) => html`<i style="height:${d.taken ? Math.max(12, (d.taken / max) * 100) : 4}%" class=${d.taken ? "" : "zero"} title="${this._date(d.date)}: ${d.taken}"></i>`
+        )}
+      </div>
+    </div>`;
+  }
+
+  // ----------------------------------------------------------------- dialogs
+
+  _renderDialog() {
+    const d = this._dialog;
+    if (!d) return nothing;
+    let body;
+    if (d.type === "editor") body = this._renderEditor();
+    else if (d.type === "history") body = this._renderHistory();
+    else if (d.type === "refill") body = this._renderRefill();
+    else if (d.type === "confirm") body = this._renderConfirm();
+    return html`<div class="scrim" @click=${(e) => e.target === e.currentTarget && this._closeDialog()}>
+      <div class="dialog ${d.type}" role="dialog" aria-modal="true">${body}</div>
+    </div>`;
+  }
+
+  _closeDialog() {
+    if (!this._busy) this._dialog = null;
+  }
+
+  _dialogHeader(title) {
+    return html`<div class="dialog-head">
+      <h2>${title}</h2>
+      <button class="icon-btn" title="Close" @click=${() => this._closeDialog()}><ha-icon icon="mdi:close"></ha-icon></button>
+    </div>`;
+  }
+
+  _renderConfirm() {
+    const d = this._dialog;
+    return html`${this._dialogHeader(d.title)}
+      <div class="dialog-body"><p>${d.text}</p></div>
+      <div class="dialog-foot">
+        <button class="btn text" @click=${() => this._closeDialog()}>Cancel</button>
+        <button class="btn ${d.danger ? "danger" : "primary"}" @click=${() => this._runConfirm()}>${d.action}</button>
+      </div>`;
+  }
+
+  // Editor -------------------------------------------------------------------
+
+  _openEditor(med) {
+    if (med) {
+      this._form = {
+        name: med.name,
+        dosage: med.dosage,
+        notes: med.notes || "",
+        frequency: med.frequency,
+        times: med.times?.length ? [...med.times] : ["08:00"],
+        interval_hours: med.interval_hours ?? 8,
+        interval_days: med.interval_days ?? 2,
+        start_date: med.start_date || "",
+        end_date: med.end_date || "",
+        max_doses_per_day: med.max_doses_per_day ?? "",
+        min_hours_between: med.min_hours_between ?? "",
+        reminders_enabled: med.reminders_enabled !== false,
+        supply_tracking_enabled: !!med.supply?.enabled,
+        current_supply: med.supply?.current ?? "",
+        pills_per_dose: med.supply?.pills_per_dose ?? 1,
+        refill_reminder_threshold: med.supply?.threshold_days ?? 7,
+        show_refill_on_calendar: !!med.supply?.show_on_calendar,
+      };
+    } else {
+      this._form = EMPTY_FORM();
+    }
+    this._formErrors = {};
+    this._dialog = { type: "editor", id: med?.id || null };
+  }
+
+  _set(field, value) {
+    this._form = { ...this._form, [field]: value };
+    if (this._formErrors[field]) this._formErrors = { ...this._formErrors, [field]: undefined };
+  }
+
+  _setFrequency(freq) {
+    const form = { ...this._form, frequency: freq };
+    if (["every_n_hours", "weekly", "monthly"].includes(freq)) form.times = [form.times[0] || "08:00"];
+    if (!form.times.length) form.times = ["08:00"];
+    this._form = form;
+  }
+
+  _setTime(i, value) {
+    const times = [...this._form.times];
+    times[i] = value;
+    this._set("times", times);
+  }
+
+  _addTime() {
+    const last = this._form.times[this._form.times.length - 1] || "08:00";
+    const [h, m] = last.split(":").map(Number);
+    const next = `${String((h + 12) % 24).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    this._set("times", [...this._form.times, next]);
+  }
+
+  _removeTime(i) {
+    this._set("times", this._form.times.filter((_t, idx) => idx !== i));
+  }
+
+  _validate() {
+    const f = this._form;
+    const errors = {};
+    if (!f.name.trim()) errors.name = "Enter a name";
+    if (!f.dosage.trim()) errors.dosage = "Enter a dosage, e.g. 10 mg or 2 tablets";
+    if (f.frequency !== "as_needed") {
+      if (!f.times.length || f.times.some((t) => !t)) errors.times = "Add at least one time";
+      else if (new Set(f.times).size !== f.times.length) errors.times = "Times must be different";
+    }
+    if (f.frequency === "every_n_hours" && !(Number(f.interval_hours) >= 0.25)) errors.interval_hours = "Enter hours between doses";
+    if (f.frequency === "every_n_days" && !(Number(f.interval_days) >= 1)) errors.interval_days = "Enter days between doses";
+    if (["weekly", "monthly", "every_n_days"].includes(f.frequency) && !f.start_date && !this._dialog.id)
+      errors.start_date = "Pick the first day so the schedule knows where to start";
+    if (f.start_date && f.end_date && f.end_date < f.start_date) errors.end_date = "End date is before the start date";
+    if (f.supply_tracking_enabled && (f.current_supply === "" || Number(f.current_supply) < 0)) errors.current_supply = "Enter how many you have";
+    this._formErrors = errors;
+    return !Object.keys(errors).length;
+  }
+
+  async _saveEditor() {
+    if (!this._validate()) return;
+    const f = this._form;
+    const editing = this._dialog.id;
+    const scheduled = f.frequency !== "as_needed";
+    const times = scheduled ? [...f.times].sort() : [];
+    const payload = {
+      name: f.name.trim(),
+      dosage: f.dosage.trim(),
+      notes: f.notes.trim(),
+      frequency: f.frequency,
+      times,
+      interval_hours: f.frequency === "every_n_hours" ? Number(f.interval_hours) : null,
+      interval_days: f.frequency === "every_n_days" ? Number(f.interval_days) : null,
+      max_doses_per_day: f.frequency === "as_needed" && f.max_doses_per_day !== "" ? Number(f.max_doses_per_day) : 0,
+      min_hours_between: f.frequency === "as_needed" && f.min_hours_between !== "" ? Number(f.min_hours_between) : 0,
+      reminders_enabled: !!f.reminders_enabled,
+      supply_tracking_enabled: !!f.supply_tracking_enabled,
+      pills_per_dose: Number(f.pills_per_dose) || 1,
+      refill_reminder_threshold: Math.max(1, Math.round(Number(f.refill_reminder_threshold) || 7)),
+      show_refill_on_calendar: !!f.show_refill_on_calendar,
+    };
+    if (f.supply_tracking_enabled && f.current_supply !== "") payload.current_supply = Number(f.current_supply);
+    if (f.start_date) payload.start_date = f.start_date;
+    if (editing) {
+      payload.medication_id = editing;
+      payload.end_date = f.end_date || "";
+    } else if (f.end_date) {
+      payload.end_date = f.end_date;
+    }
+    const ok = await this._call(editing ? "update_medication" : "add_medication", payload, {
+      message: editing ? `${payload.name} updated` : `${payload.name} added`,
+    });
+    if (ok) this._dialog = null;
+  }
+
+  _field(label, field, options = {}) {
+    const f = this._form;
+    const error = this._formErrors[field];
+    return html`<label class="field ${error ? "invalid" : ""} ${options.class || ""}">
+      <span class="label">${label}</span>
+      ${options.textarea
+        ? html`<textarea rows="2" .value=${f[field] ?? ""} placeholder=${options.placeholder || ""} @input=${(e) => this._set(field, e.target.value)}></textarea>`
+        : html`<input
+            type=${options.type || "text"}
+            .value=${f[field] ?? ""}
+            min=${options.min ?? nothing}
+            step=${options.step ?? nothing}
+            placeholder=${options.placeholder || ""}
+            @input=${(e) => this._set(field, e.target.value)}
+          />`}
+      ${options.hint && !error ? html`<span class="hint">${options.hint}</span>` : nothing}
+      ${error ? html`<span class="error-text">${error}</span>` : nothing}
+    </label>`;
+  }
+
+  _toggle(label, field, hint) {
+    return html`<label class="switch-row">
+      <span>
+        <span class="label">${label}</span>
+        ${hint ? html`<span class="hint">${hint}</span>` : nothing}
+      </span>
+      <input type="checkbox" class="switch" .checked=${!!this._form[field]} @change=${(e) => this._set(field, e.target.checked)} />
+    </label>`;
+  }
+
+  _renderEditor() {
+    const f = this._form;
+    const editing = this._dialog.id;
+    const multi = ["daily", "every_n_days"].includes(f.frequency);
+    const timesLabel =
+      f.frequency === "every_n_hours" ? "First dose at" : multi ? "Times" : "Time";
+    const startHint = {
+      weekly: f.start_date ? `Repeats every ${this._weekday(f.start_date)}` : "The weekday of this date sets the schedule",
+      monthly: f.start_date ? `Repeats on day ${Number(f.start_date.slice(8, 10))} of each month` : "The day of the month sets the schedule",
+      every_n_days: "Doses fall on this date and every N days after",
+    }[f.frequency];
+
+    return html`${this._dialogHeader(editing ? `Edit ${f.name || "medication"}` : "Add medication")}
+      <div class="dialog-body form">
+        <div class="row">
+          ${this._field("Name", "name", { placeholder: "e.g. Metformin" })}
+          ${this._field("Dosage", "dosage", { placeholder: "e.g. 500 mg" })}
+        </div>
+
+        <div class="form-section">
+          <div class="section-label">Schedule</div>
+          <div class="segmented" role="radiogroup">
+            ${FREQUENCIES.map(
+              ([id, label]) => html`<button
+                role="radio"
+                aria-checked=${f.frequency === id}
+                class=${f.frequency === id ? "selected" : ""}
+                @click=${() => this._setFrequency(id)}
+              >
+                ${label}
+              </button>`
             )}
-                  <button class="add-time-button" @click=${this._addTime}>
-                    Add Time
-                  </button>
+          </div>
+
+          ${f.frequency === "every_n_hours"
+            ? this._field("Hours between doses", "interval_hours", { type: "number", min: 0.25, step: 0.5 })
+            : nothing}
+          ${f.frequency === "every_n_days"
+            ? this._field("Days between doses", "interval_days", { type: "number", min: 1, step: 1 })
+            : nothing}
+
+          ${f.frequency !== "as_needed"
+            ? html`<div class="field ${this._formErrors.times ? "invalid" : ""}">
+                <span class="label">${timesLabel}</span>
+                <div class="times">
+                  ${f.times.map(
+                    (t, i) => html`<span class="time-chip">
+                      <input type="time" .value=${t} @input=${(e) => this._setTime(i, e.target.value)} />
+                      ${multi && f.times.length > 1
+                        ? html`<button class="icon-btn small" title="Remove time" @click=${() => this._removeTime(i)}><ha-icon icon="mdi:close"></ha-icon></button>`
+                        : nothing}
+                    </span>`
+                  )}
+                  ${multi
+                    ? html`<button class="btn text" @click=${() => this._addTime()}><ha-icon icon="mdi:plus"></ha-icon><span>Add time</span></button>`
+                    : nothing}
                 </div>
+                ${this._formErrors.times ? html`<span class="error-text">${this._formErrors.times}</span>` : nothing}
+              </div>`
+            : html`<div class="row">
+                ${this._field("Max doses per 24 h", "max_doses_per_day", { type: "number", min: 0, step: 1, hint: "Leave empty for no limit" })}
+                ${this._field("Min hours between", "min_hours_between", { type: "number", min: 0, step: 0.5, hint: "Leave empty for no limit" })}
+              </div>`}
 
-                <div class="form-field">
-                  <label class="form-label">Start Date (Optional)</label>
-                  <input
-                    class="form-input"
-                    type="date"
-                    .value=${this._newMedication.start_date}
-                    @input=${(e) =>
-            this._updateNewMedication("start_date", e.target.value)}
-                  />
-                </div>
+          <div class="row">
+            ${this._field(f.frequency === "weekly" || f.frequency === "monthly" ? "First dose on" : "Start date", "start_date", {
+              type: "date",
+              hint: startHint || (editing ? "" : "Defaults to today"),
+            })}
+            ${this._field("End date", "end_date", { type: "date", hint: "Optional" })}
+          </div>
+        </div>
 
-                <div class="form-field">
-                  <label class="form-label">End Date (Optional)</label>
-                  <input
-                    class="form-input"
-                    type="date"
-                    .value=${this._newMedication.end_date}
-                    @input=${(e) =>
-            this._updateNewMedication("end_date", e.target.value)}
-                  />
-                </div>
+        ${f.frequency !== "as_needed"
+          ? html`<div class="form-section">
+              ${this._toggle(
+                "Phone reminders",
+                "reminders_enabled",
+                this._data?.reminders?.enabled
+                  ? "Notify when a dose is due"
+                  : "Choose phones under Settings → Devices & services → Medication Tracker → Configure"
+              )}
+            </div>`
+          : nothing}
 
-                <div class="form-field">
-                  <label class="form-label">Notes (Optional)</label>
-                  <textarea
-                    class="form-textarea"
-                    .value=${this._newMedication.notes}
-                    @input=${(e) =>
-            this._updateNewMedication("notes", e.target.value)}
-                    placeholder="Additional notes or instructions"
-                  ></textarea>
-                </div>
-
-                <div class="form-field">
-                  <label class="form-label checkbox-label">
-                    <input
-                      type="checkbox"
-                      .checked=${this._newMedication.supply_tracking_enabled}
-                      @change=${(e) =>
-            this._updateNewMedication("supply_tracking_enabled", e.target.checked)}
-                    />
-                    Enable Supply Tracking
-                  </label>
-                </div>
-
-                ${this._newMedication.supply_tracking_enabled
-          ? html`
-                  <div class="supply-fields">
-                    <div class="form-field">
-                      <label class="form-label">Current Supply (units)</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        .value=${this._newMedication.current_supply}
-                        @input=${(e) =>
-              this._updateNewMedication("current_supply", e.target.value)}
-                      />
-                    </div>
-
-                    <div class="form-field">
-                      <label class="form-label">Units Per Dose</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="0.5"
-                        step="0.5"
-                        .value=${this._newMedication.pills_per_dose}
-                        @input=${(e) =>
-              this._updateNewMedication("pills_per_dose", parseFloat(e.target.value) || 1)}
-                      />
-                    </div>
-
-                    <div class="form-field">
-                      <label class="form-label">Refill Reminder (days before empty)</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="1"
-                        .value=${this._newMedication.refill_reminder_threshold}
-                        @input=${(e) =>
-              this._updateNewMedication("refill_reminder_threshold", parseInt(e.target.value) || 7)}
-                      />
-                    </div>
-
-                    <div class="form-field">
-                      <label class="form-label checkbox-label">
-                        <input
-                          type="checkbox"
-                          .checked=${this._newMedication.show_refill_on_calendar}
-                          @change=${(e) =>
-              this._updateNewMedication("show_refill_on_calendar", e.target.checked)}
-                        />
-                        Show Refill Date on Calendar
-                      </label>
-                    </div>
-                  </div>
-                `
-          : ''}
-
-                ${this._addFormTouched && (!this._newMedication?.name || !this._newMedication?.dosage)
-                  ? html`<p class="form-hint" style="color: var(--error-color, #db4437)">* Please fill in all required fields</p>`
-                  : ''}
-
-                <div class="dialog-actions">
-                  <button
-                    class="dialog-button cancel-button"
-                    @click=${() => this._hideAddMedicationDialog()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    class="dialog-button save-button"
-                    @click=${() => this._saveMedication()}
-                  >
-                    Add Medication
-                  </button>
-                </div>
+        <div class="form-section">
+          ${this._toggle("Track supply", "supply_tracking_enabled", "Count down with each dose and warn before you run out")}
+          ${f.supply_tracking_enabled
+            ? html`<div class="row three">
+                ${this._field("On hand", "current_supply", { type: "number", min: 0, step: 0.5 })}
+                ${this._field("Per dose", "pills_per_dose", { type: "number", min: 0.5, step: 0.5 })}
+                ${this._field("Warn at (days)", "refill_reminder_threshold", { type: "number", min: 1, step: 1 })}
               </div>
+              ${this._toggle("Show refill date on calendar", "show_refill_on_calendar")}`
+            : nothing}
+        </div>
+
+        ${this._field("Notes", "notes", { textarea: true, placeholder: "e.g. Take with food" })}
+      </div>
+      <div class="dialog-foot">
+        ${editing
+          ? html`<button class="btn danger text" @click=${() => this._confirmDelete(editing)}>
+              <ha-icon icon="mdi:delete-outline"></ha-icon><span>Delete</span>
+            </button>`
+          : nothing}
+        <span class="spacer"></span>
+        <button class="btn text" @click=${() => this._closeDialog()}>Cancel</button>
+        <button class="btn primary" ?disabled=${this._busy} @click=${() => this._saveEditor()}>${editing ? "Save" : "Add"}</button>
+      </div>`;
+  }
+
+  _confirmDelete(id) {
+    const med = this._med(id);
+    this._confirm({
+      title: `Delete ${med?.name || "medication"}?`,
+      text: "This removes the medication, its entities and its dose history. It can't be undone.",
+      action: "Delete",
+      danger: true,
+      run: () => this._call("remove_medication", { medication_id: id }, { message: `${med?.name || "Medication"} deleted` }),
+    });
+  }
+
+  // History ------------------------------------------------------------------
+
+  _openHistory(med) {
+    const now = new Date();
+    now.setSeconds(0, 0);
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    this._dialog = { type: "history", id: med.id, when: local, taken: true };
+  }
+
+  async _logPast() {
+    const d = this._dialog;
+    const med = this._med(d.id);
+    if (!med || !d.when) return;
+    await this._call(d.taken ? "take_medication" : "skip_medication", {
+      medication_id: med.id,
+      datetime: new Date(d.when).toISOString(),
+    }, { message: `Logged ${d.taken ? "dose" : "skip"} for ${this._dateTime(new Date(d.when))}` });
+  }
+
+  _renderHistory() {
+    const d = this._dialog;
+    const med = this._med(d.id);
+    if (!med) return html`${this._dialogHeader("History")}<div class="dialog-body"><p>This medication no longer exists.</p></div>`;
+    const days = new Map();
+    for (const rec of med.history || []) {
+      const key = this._dayKey(rec.timestamp);
+      if (!days.has(key)) days.set(key, []);
+      days.get(key).push(rec);
+    }
+    return html`${this._dialogHeader(`${med.name} history`)}
+      <div class="dialog-body">
+        <div class="log-past">
+          <div class="section-label">Log a past dose</div>
+          <div class="log-row">
+            <input type="datetime-local" .value=${d.when} @input=${(e) => (this._dialog = { ...d, when: e.target.value })} />
+            <div class="segmented small">
+              <button class=${d.taken ? "selected" : ""} @click=${() => (this._dialog = { ...d, taken: true })}>Taken</button>
+              <button class=${!d.taken ? "selected" : ""} @click=${() => (this._dialog = { ...d, taken: false })}>Skipped</button>
             </div>
-          `
-        : ""}
+            <button class="btn primary" ?disabled=${this._busy || !d.when} @click=${() => this._logPast()}>Log</button>
+          </div>
+        </div>
+        ${days.size
+          ? [...days.entries()].map(
+              ([day, records]) => html`<div class="history-day">
+                <div class="history-date">${this._date(day)}</div>
+                ${records.map(
+                  (rec) => html`<div class="history-row">
+                    <ha-icon class=${rec.taken ? "ok" : "skip"} icon=${rec.taken ? "mdi:check-circle" : "mdi:debug-step-over"}></ha-icon>
+                    <span class="history-time">${this._time(rec.timestamp)}</span>
+                    <span class="history-kind">${rec.taken ? "Taken" : "Skipped"}${rec.notes ? ` · ${rec.notes}` : ""}</span>
+                    <button class="icon-btn small" title="Delete record" ?disabled=${this._busy} @click=${() => this._confirmDeleteRecord(med, rec)}>
+                      <ha-icon icon="mdi:delete-outline"></ha-icon>
+                    </button>
+                  </div>`
+                )}
+              </div>`
+            )
+          : html`<p class="muted">No doses in the last 90 days.</p>`}
+      </div>`;
+  }
 
-      ${this._showEditDialog
-        ? html`
-            <div class="dialog-overlay" @click=${this._hideEditMedicationDialog}>
-              <div class="dialog" @click=${(e) => e.stopPropagation()}>
-                <div class="dialog-header">
-                  <h2 class="dialog-title">Edit Medication</h2>
-                  <button
-                    class="close-button"
-                    @click=${this._hideEditMedicationDialog}
-                  >
-                    ×
-                  </button>
-                </div>
+  _confirmDeleteRecord(med, rec) {
+    const back = { ...this._dialog };
+    this._confirm({
+      title: "Delete this record?",
+      text: `${rec.taken ? "Taken" : "Skipped"} · ${this._dateTime(rec.timestamp)}.${rec.taken && med.supply?.enabled ? " The dose goes back into your supply." : ""}`,
+      action: "Delete",
+      danger: true,
+      run: async () => {
+        await this._call("delete_dose", { medication_id: med.id, timestamp: rec.timestamp }, { message: "Record deleted" });
+        this._dialog = back;
+      },
+    });
+  }
 
-                <div class="form-field">
-                  <label class="form-label required">Name</label>
-                  <input
-                    class="form-input ${this._editFormTouched && !this._editMedication?.name ? 'invalid' : ''}"
-                    type="text"
-                    .value=${this._editMedication.name}
-                    @input=${(e) =>
-            this._updateEditMedication("name", e.target.value)}
-                    placeholder="e.g., Vitamin D"
-                    required
-                  />
-                </div>
+  // Refill -------------------------------------------------------------------
 
-                <div class="form-field">
-                  <label class="form-label required">Dosage</label>
-                  <input
-                    class="form-input ${this._editFormTouched && !this._editMedication?.dosage ? 'invalid' : ''}"
-                    type="text"
-                    .value=${this._editMedication.dosage}
-                    @input=${(e) =>
-            this._updateEditMedication("dosage", e.target.value)}
-                    placeholder="e.g., 1000 IU, 2 tablets"
-                    required
-                  />
-                </div>
+  _openRefill(med) {
+    this._dialog = { type: "refill", id: med.id, mode: "add", amount: 30 };
+  }
 
-                <div class="form-field">
-                  <label class="form-label">Frequency</label>
-                  <select
-                    class="form-select"
-                    .value=${this._editMedication.frequency}
-                    @change=${(e) =>
-            this._updateEditMedication("frequency", e.target.value)}
-                  >
-                    <option value="daily">Daily</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="as_needed">As Needed</option>
-                  </select>
-                </div>
+  async _saveRefill() {
+    const d = this._dialog;
+    const med = this._med(d.id);
+    const amount = Number(d.amount);
+    if (!med || !(amount >= 0)) return;
+    const ok =
+      d.mode === "add"
+        ? await this._call("refill_medication", { medication_id: med.id, refill_amount: amount }, { message: `Added ${this._num(amount)} to ${med.name}` })
+        : await this._call("update_supply", { medication_id: med.id, current_supply: amount }, { message: `${med.name} supply set to ${this._num(amount)}` });
+    if (ok) this._dialog = null;
+  }
 
-                <div class="form-field">
-                  <label class="form-label">Times</label>
-                  ${this._editMedication.times.map(
-              (time, index) => html`
-                      <div class="times-input">
-                        <input
-                          class="form-input"
-                          type="time"
-                          .value=${time}
-                          @input=${(e) =>
-                  this._updateEditTime(index, e.target.value)}
-                        />
-                        ${this._editMedication.times.length > 1
-                  ? html`
-                              <button
-                                class="remove-time-button"
-                                @click=${() => this._removeEditTime(index)}
-                              >
-                                Remove
-                              </button>
-                            `
-                  : ""}
-                      </div>
-                    `
-            )}
-                  <button class="add-time-button" @click=${this._addEditTime}>
-                    Add Time
-                  </button>
-                </div>
+  _renderRefill() {
+    const d = this._dialog;
+    const med = this._med(d.id);
+    if (!med) return nothing;
+    const preview = d.mode === "add" ? Number(med.supply.current || 0) + Number(d.amount || 0) : Number(d.amount || 0);
+    return html`${this._dialogHeader(`Supply · ${med.name}`)}
+      <div class="dialog-body form">
+        <div class="segmented">
+          <button class=${d.mode === "add" ? "selected" : ""} @click=${() => (this._dialog = { ...d, mode: "add", amount: 30 })}>Add a refill</button>
+          <button class=${d.mode === "set" ? "selected" : ""} @click=${() => (this._dialog = { ...d, mode: "set", amount: med.supply.current ?? 0 })}>Set count</button>
+        </div>
+        <label class="field">
+          <span class="label">${d.mode === "add" ? "Units added" : "Units on hand"}</span>
+          <input type="number" min="0" step="0.5" .value=${String(d.amount)} @input=${(e) => (this._dialog = { ...d, amount: e.target.value })} />
+          <span class="hint">You'll have ${this._num(preview)} after this (now ${this._num(med.supply.current)}).</span>
+        </label>
+      </div>
+      <div class="dialog-foot">
+        <span class="spacer"></span>
+        <button class="btn text" @click=${() => this._closeDialog()}>Cancel</button>
+        <button class="btn primary" ?disabled=${this._busy} @click=${() => this._saveRefill()}>Save</button>
+      </div>`;
+  }
 
-                <div class="form-field">
-                  <label class="form-label">Start Date (Optional)</label>
-                  <input
-                    class="form-input"
-                    type="date"
-                    .value=${this._editMedication.start_date}
-                    @input=${(e) =>
-            this._updateEditMedication("start_date", e.target.value)}
-                  />
-                </div>
+  _renderToast() {
+    if (!this._toast) return nothing;
+    return html`<div class="toast" role="status">
+      <span>${this._toast.message}</span>
+      ${this._toast.undo ? html`<button class="btn text inverse" @click=${() => this._toast.undo()}>Undo</button>` : nothing}
+    </div>`;
+  }
 
-                <div class="form-field">
-                  <label class="form-label">End Date (Optional)</label>
-                  <input
-                    class="form-input"
-                    type="date"
-                    .value=${this._editMedication.end_date}
-                    @input=${(e) =>
-            this._updateEditMedication("end_date", e.target.value)}
-                  />
-                </div>
+  // ------------------------------------------------------------------ styles
 
-                <div class="form-field">
-                  <label class="form-label">Notes (Optional)</label>
-                  <textarea
-                    class="form-textarea"
-                    .value=${this._editMedication.notes}
-                    @input=${(e) =>
-            this._updateEditMedication("notes", e.target.value)}
-                    placeholder="Additional notes or instructions"
-                  ></textarea>
-                </div>
+  static get styles() {
+    return css`
+      :host {
+        display: block;
+        min-height: 100vh;
+        background: var(--primary-background-color);
+        color: var(--primary-text-color);
+        font-family: var(--paper-font-body1_-_font-family, var(--ha-font-family-body, Roboto, sans-serif));
+        --mt-radius: var(--ha-card-border-radius, 12px);
+        --mt-taken: var(--success-color, #43a047);
+        --mt-due: var(--primary-color, #03a9f4);
+        --mt-overdue: var(--warning-color, #ffa600);
+        --mt-missed: var(--error-color, #db4437);
+        --mt-skipped: var(--disabled-text-color, #9e9e9e);
+        --mt-muted: var(--secondary-text-color, #727272);
+        --mt-surface: var(--card-background-color, var(--ha-card-background, #fff));
+        --mt-border: var(--divider-color, rgba(0, 0, 0, 0.12));
+      }
+      * {
+        box-sizing: border-box;
+      }
+      ha-icon {
+        --mdc-icon-size: 20px;
+        flex: none;
+      }
 
-                <div class="form-field">
-                  <label class="form-label checkbox-label">
-                    <input
-                      type="checkbox"
-                      .checked=${this._editMedication.supply_tracking_enabled}
-                      @change=${(e) =>
-            this._updateEditMedication("supply_tracking_enabled", e.target.checked)}
-                    />
-                    Enable Supply Tracking
-                  </label>
-                </div>
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--app-header-background-color, var(--primary-color));
+        color: var(--app-header-text-color, var(--text-primary-color, #fff));
+        box-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0, 0, 0, 0.2));
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 56px;
+        padding: 0 16px;
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      .title {
+        flex: 1;
+        font-size: 20px;
+        font-weight: 400;
+      }
+      header .btn.primary {
+        background: rgba(255, 255, 255, 0.18);
+        color: inherit;
+      }
+      header .icon-btn {
+        color: inherit;
+      }
+      .tabs {
+        display: flex;
+        gap: 4px;
+        padding: 0 8px;
+        max-width: 1100px;
+        margin: 0 auto;
+        overflow-x: auto;
+      }
+      .tabs button {
+        all: unset;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 14px 12px;
+        opacity: 0.72;
+        border-bottom: 3px solid transparent;
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+      }
+      .tabs button.active {
+        opacity: 1;
+        border-bottom-color: currentColor;
+      }
+      .tabs button:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: -4px;
+      }
 
-                ${this._editMedication.supply_tracking_enabled
-          ? html`
-                  <div class="supply-fields">
-                    <div class="form-field">
-                      <label class="form-label">Current Supply (units)</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        .value=${this._editMedication.current_supply}
-                        @input=${(e) =>
-              this._updateEditMedication("current_supply", e.target.value)}
-                      />
-                    </div>
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 16px 16px 96px;
+      }
+      .narrow main {
+        padding: 12px 8px 96px;
+      }
 
-                    <div class="form-field">
-                      <label class="form-label">Units Per Dose</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="0.5"
-                        step="0.5"
-                        .value=${this._editMedication.pills_per_dose}
-                        @input=${(e) =>
-              this._updateEditMedication("pills_per_dose", parseFloat(e.target.value) || 1)}
-                      />
-                    </div>
+      .card {
+        background: var(--mt-surface);
+        border-radius: var(--mt-radius);
+        border: 1px solid var(--ha-card-border-color, var(--mt-border));
+        box-shadow: var(--ha-card-box-shadow, none);
+      }
+      .loading,
+      .muted {
+        color: var(--mt-muted);
+      }
+      .loading {
+        padding: 48px;
+        text-align: center;
+      }
+      .notice {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 16px;
+      }
+      .notice.error {
+        color: var(--mt-missed);
+      }
+      .empty {
+        text-align: center;
+        padding: 40px 24px;
+      }
+      .empty ha-icon {
+        --mdc-icon-size: 48px;
+        color: var(--mt-muted);
+      }
+      .empty h2 {
+        margin: 12px 0 4px;
+        font-weight: 500;
+      }
+      .empty p {
+        color: var(--mt-muted);
+        margin: 4px 0 16px;
+      }
+      .empty.small {
+        padding: 24px;
+      }
+      .empty.small p {
+        margin: 8px 0 0;
+      }
 
-                    <div class="form-field">
-                      <label class="form-label">Refill Reminder (days before empty)</label>
-                      <input
-                        class="form-input"
-                        type="number"
-                        min="1"
-                        .value=${this._editMedication.refill_reminder_threshold}
-                        @input=${(e) =>
-              this._updateEditMedication("refill_reminder_threshold", parseInt(e.target.value) || 7)}
-                      />
-                    </div>
+      /* Buttons */
+      .btn {
+        all: unset;
+        box-sizing: border-box;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 36px;
+        padding: 0 14px;
+        border-radius: 18px;
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--primary-color);
+        border: 1px solid var(--mt-border);
+        white-space: nowrap;
+        transition: background 0.15s;
+      }
+      .btn:hover {
+        background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.08);
+      }
+      .btn:focus-visible,
+      .icon-btn:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
+      .btn.primary {
+        background: var(--primary-color);
+        color: var(--text-primary-color, #fff);
+        border-color: transparent;
+      }
+      .btn.primary:hover {
+        filter: brightness(1.08);
+      }
+      .btn.text {
+        border-color: transparent;
+      }
+      .btn.danger {
+        color: var(--mt-missed);
+      }
+      .btn.danger:not(.text) {
+        background: var(--mt-missed);
+        color: #fff;
+        border-color: transparent;
+      }
+      .btn.inverse {
+        color: var(--primary-color);
+        filter: brightness(1.4);
+      }
+      .btn[disabled] {
+        opacity: 0.5;
+        pointer-events: none;
+      }
+      .icon-btn {
+        all: unset;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        color: var(--mt-muted);
+      }
+      .icon-btn:hover {
+        background: rgba(127, 127, 127, 0.12);
+      }
+      .icon-btn.small {
+        width: 30px;
+        height: 30px;
+      }
+      .icon-btn.small ha-icon {
+        --mdc-icon-size: 18px;
+      }
 
-                    <div class="form-field">
-                      <label class="form-label checkbox-label">
-                        <input
-                          type="checkbox"
-                          .checked=${this._editMedication.show_refill_on_calendar}
-                          @change=${(e) =>
-              this._updateEditMedication("show_refill_on_calendar", e.target.checked)}
-                        />
-                        Show Refill Date on Calendar
-                      </label>
-                    </div>
-                  </div>
-                `
-          : ''}
+      /* Chips */
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 500;
+        background: rgba(127, 127, 127, 0.14);
+        color: var(--mt-muted);
+        white-space: nowrap;
+      }
+      .chip.taken {
+        background: color-mix(in srgb, var(--mt-taken) 16%, transparent);
+        color: var(--mt-taken);
+      }
+      .chip.due {
+        background: color-mix(in srgb, var(--mt-due) 16%, transparent);
+        color: var(--mt-due);
+      }
+      .chip.overdue {
+        background: color-mix(in srgb, var(--mt-overdue) 20%, transparent);
+        color: color-mix(in srgb, var(--mt-overdue) 80%, var(--primary-text-color));
+      }
+      .chip.missed {
+        background: color-mix(in srgb, var(--mt-missed) 14%, transparent);
+        color: var(--mt-missed);
+      }
 
-                ${this._editFormTouched && (!this._editMedication?.name || !this._editMedication?.dosage)
-                  ? html`<p class="form-hint" style="color: var(--error-color, #db4437)">* Please fill in all required fields</p>`
-                  : ''}
+      /* Summary */
+      .summary {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+      .ring {
+        position: relative;
+        width: 88px;
+        height: 88px;
+        flex: none;
+      }
+      .ring svg {
+        width: 100%;
+        height: 100%;
+        transform: rotate(-90deg);
+      }
+      .ring circle {
+        fill: none;
+        stroke-width: 8;
+      }
+      .ring .track {
+        stroke: rgba(127, 127, 127, 0.18);
+      }
+      .ring .value {
+        stroke: var(--mt-taken);
+        stroke-linecap: round;
+        transition: stroke-dashoffset 0.6s ease;
+      }
+      .ring-label {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        line-height: 1.1;
+      }
+      .ring-label strong {
+        font-size: 24px;
+      }
+      .ring-label span {
+        font-size: 12px;
+        color: var(--mt-muted);
+      }
+      .summary-text {
+        min-width: 0;
+      }
+      .headline {
+        font-size: 18px;
+        font-weight: 500;
+      }
+      .sub {
+        color: var(--mt-muted);
+        margin-top: 4px;
+      }
+      .reminder-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 10px;
+        font-size: 13px;
+        color: var(--mt-muted);
+        text-decoration: none;
+      }
+      .reminder-chip ha-icon {
+        --mdc-icon-size: 16px;
+      }
+      .reminder-chip.on {
+        color: var(--mt-taken);
+      }
+      .reminder-chip:not(.on) {
+        color: var(--primary-color);
+      }
 
-                <div class="dialog-actions">
-                  <button
-                    class="dialog-button cancel-button"
-                    @click=${() => this._hideEditMedicationDialog()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    class="dialog-button save-button"
-                    @click=${() => this._updateMedication()}
-                  >
-                    Update Medication
-                  </button>
-                </div>
-              </div>
-            </div>
-          `
-        : ""}
+      .alerts {
+        display: grid;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .alert {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+        border-left: 4px solid var(--mt-overdue);
+      }
+      .alert > ha-icon {
+        color: var(--mt-overdue);
+      }
+      .alert-text {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .alert-text span {
+        color: var(--mt-muted);
+        font-size: 13px;
+      }
 
-      ${this._showRefillDialog
-        ? html`
-            <div class="dialog-overlay" @click=${this._hideRefillDialog}>
-              <div class="dialog refill-dialog" @click=${(e) => e.stopPropagation()}>
-                <div class="dialog-header">
-                  <h2 class="dialog-title">Refill Medication</h2>
-                  <button
-                    class="close-button"
-                    @click=${this._hideRefillDialog}
-                  >
-                    ×
-                  </button>
-                </div>
+      /* Today timeline */
+      .period h3,
+      .section-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 20px 4px 8px;
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--mt-muted);
+      }
+      .period h3 ha-icon {
+        --mdc-icon-size: 18px;
+      }
+      .dose-list {
+        display: grid;
+        gap: 8px;
+      }
+      .dose {
+        display: grid;
+        grid-template-columns: 88px 1fr auto;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 12px 12px 16px;
+        border-left: 4px solid transparent;
+      }
+      .dose.status-due {
+        border-left-color: var(--mt-due);
+      }
+      .dose.status-overdue {
+        border-left-color: var(--mt-overdue);
+      }
+      .dose.status-missed {
+        border-left-color: var(--mt-missed);
+      }
+      .dose.status-taken,
+      .dose.status-skipped {
+        opacity: 0.78;
+      }
+      .dose.status-taken .dose-name,
+      .dose.status-skipped .dose-name {
+        text-decoration: none;
+      }
+      .dose-time {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+        font-size: 15px;
+        font-weight: 500;
+      }
+      .dose.prn .dose-time {
+        align-items: center;
+        color: var(--mt-muted);
+      }
+      .dose-body {
+        min-width: 0;
+      }
+      .dose-name {
+        font-size: 16px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+      }
+      .dose-detail,
+      .dose-notes {
+        color: var(--mt-muted);
+        font-size: 14px;
+        margin-top: 2px;
+      }
+      .dose-notes {
+        font-style: italic;
+      }
+      .dose-notes.warn {
+        color: color-mix(in srgb, var(--mt-overdue) 80%, var(--primary-text-color));
+        font-style: normal;
+      }
+      .dose-actions {
+        display: flex;
+        gap: 6px;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+      }
+      .narrow .dose {
+        grid-template-columns: 1fr auto;
+        grid-template-areas: "time actions" "body body";
+      }
+      .narrow .dose-time {
+        grid-area: time;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+      }
+      .narrow .dose-body {
+        grid-area: body;
+      }
+      .narrow .dose-actions {
+        grid-area: actions;
+      }
 
-                <div class="form-field">
-                  <label class="form-label">Refill Amount (units)</label>
-                  <input
-                    class="form-input"
-                    type="number"
-                    min="0.5"
-                    step="0.5"
-                    .value=${this._refillAmount}
-                    @input=${(e) => this._refillAmount = parseFloat(e.target.value) || 30}
-                  />
-                  <p class="form-hint">This amount will be added to your current supply.</p>
-                </div>
+      /* Medication cards */
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 12px;
+      }
+      .med {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 16px;
+      }
+      .med.inactive {
+        opacity: 0.7;
+      }
+      .med-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .med-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: color-mix(in srgb, var(--primary-color) 14%, transparent);
+        color: var(--primary-color);
+        flex: none;
+      }
+      .med-title {
+        flex: 1;
+        min-width: 0;
+      }
+      .med-name {
+        font-size: 17px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+      }
+      .med-dosage {
+        color: var(--mt-muted);
+        font-size: 14px;
+      }
+      .med-schedule,
+      .med-line {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+      }
+      .med-schedule ha-icon,
+      .med-line ha-icon {
+        --mdc-icon-size: 18px;
+        color: var(--mt-muted);
+      }
+      .med-line {
+        color: var(--mt-muted);
+      }
+      .med-notes {
+        font-size: 14px;
+        font-style: italic;
+        color: var(--mt-muted);
+      }
+      .supply {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: rgba(127, 127, 127, 0.07);
+        display: grid;
+        gap: 6px;
+      }
+      .supply-row {
+        display: flex;
+        justify-content: space-between;
+        font-size: 14px;
+      }
+      .supply-row.muted {
+        font-size: 13px;
+      }
+      .bar {
+        height: 6px;
+        border-radius: 3px;
+        background: rgba(127, 127, 127, 0.18);
+        overflow: hidden;
+      }
+      .bar div {
+        height: 100%;
+        border-radius: 3px;
+        background: var(--mt-taken);
+      }
+      .supply.low .bar div {
+        background: var(--mt-overdue);
+      }
+      .supply.low strong {
+        color: color-mix(in srgb, var(--mt-overdue) 80%, var(--primary-text-color));
+      }
+      .med-stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        text-align: center;
+        border-top: 1px solid var(--mt-border);
+        padding-top: 10px;
+      }
+      .med-stats div {
+        display: flex;
+        flex-direction: column;
+      }
+      .med-stats strong {
+        font-size: 18px;
+        font-weight: 500;
+      }
+      .med-stats span {
+        font-size: 12px;
+        color: var(--mt-muted);
+      }
+      .med-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin: 0 -8px -8px;
+      }
 
-                <div class="dialog-actions">
-                  <button
-                    class="dialog-button cancel-button"
-                    @click=${() => this._hideRefillDialog()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    class="dialog-button save-button"
-                    @click=${() => this._refillMedication()}
-                  >
-                    Refill
-                  </button>
-                </div>
-              </div>
-            </div>
-          `
-        : ""}
+      /* Insights */
+      .overview {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        padding: 20px;
+        margin-bottom: 12px;
+      }
+      .overview .big {
+        font-size: 40px;
+        font-weight: 500;
+        color: var(--mt-taken);
+      }
+      .insight {
+        padding: 16px;
+        margin-bottom: 10px;
+      }
+      .insight-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+      .insight-rate {
+        font-size: 24px;
+        font-weight: 500;
+      }
+      .strip {
+        display: grid;
+        grid-template-columns: repeat(30, 1fr);
+        gap: 3px;
+      }
+      .cell {
+        display: inline-block;
+        aspect-ratio: 1;
+        min-width: 8px;
+        border-radius: 3px;
+        background: rgba(127, 127, 127, 0.12);
+      }
+      .cell.full {
+        background: var(--mt-taken);
+      }
+      .cell.partial {
+        background: color-mix(in srgb, var(--mt-taken) 45%, var(--mt-overdue));
+      }
+      .cell.missed {
+        background: var(--mt-missed);
+      }
+      .cell.skipped {
+        background: var(--mt-skipped);
+      }
+      .cell.pending {
+        background: transparent;
+        outline: 1px dashed var(--mt-skipped);
+        outline-offset: -1px;
+      }
+      .insight-foot {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 18px;
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--mt-muted);
+      }
+      .insight-foot strong {
+        color: var(--primary-text-color);
+      }
+      .bars {
+        display: grid;
+        grid-template-columns: repeat(30, 1fr);
+        align-items: end;
+        gap: 3px;
+        height: 56px;
+      }
+      .bars i {
+        background: var(--primary-color);
+        border-radius: 2px 2px 0 0;
+      }
+      .bars i.zero {
+        background: rgba(127, 127, 127, 0.15);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 16px;
+        margin: 12px 4px;
+        font-size: 12px;
+        color: var(--mt-muted);
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .legend .cell {
+        width: 12px;
+        min-width: 12px;
+      }
 
-      ${this._showHistoryDialog && this._historyMedication
-        ? html`
-            <div class="dialog-overlay" @click=${this._hideHistoryDialog}>
-              <div class="dialog history-dialog" @click=${(e) => e.stopPropagation()}>
-                <div class="dialog-header">
-                  <h2 class="dialog-title">${this._historyMedication.name} — History</h2>
-                  <button class="close-button" @click=${this._hideHistoryDialog}>×</button>
-                </div>
+      /* Dialogs */
+      .scrim {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        background: rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .dialog {
+        background: var(--mt-surface);
+        color: var(--primary-text-color);
+        border-radius: 16px;
+        width: min(560px, 100%);
+        max-height: calc(100vh - 32px);
+        display: flex;
+        flex-direction: column;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+      }
+      .dialog.confirm {
+        width: min(420px, 100%);
+      }
+      .narrow .scrim {
+        padding: 0;
+        align-items: flex-end;
+      }
+      .narrow .dialog {
+        max-height: 92vh;
+        border-radius: 16px 16px 0 0;
+      }
+      .dialog-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 16px 12px 8px 24px;
+      }
+      .dialog-head h2 {
+        flex: 1;
+        margin: 0;
+        font-size: 20px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+      }
+      .dialog-body {
+        padding: 8px 24px 16px;
+        overflow-y: auto;
+      }
+      .dialog-body p {
+        margin: 0 0 8px;
+        line-height: 1.5;
+      }
+      .dialog-foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 16px 16px;
+        border-top: 1px solid var(--mt-border);
+      }
+      .spacer {
+        flex: 1;
+      }
+      .dialog-foot .btn:last-child:not(.primary):not(.danger) {
+        margin-left: auto;
+      }
 
-                ${this._historyMedication.dose_history.length === 0
-                  ? html`<div class="history-empty">No dose records in the last 60 days.</div>`
-                  : html`
-                    <div class="history-list">
-                      ${[...this._historyMedication.dose_history].reverse().map(record => html`
-                        <div class="history-entry">
-                          <ha-icon
-                            class="${record.taken ? 'history-icon-taken' : 'history-icon-skipped'}"
-                            icon="${record.taken ? 'mdi:check-circle' : 'mdi:close-circle'}"
-                          ></ha-icon>
-                          <span class="history-date">${this._formatTime(record.timestamp)}</span>
-                          <span class="history-status">${record.taken ? 'Taken' : 'Skipped'}</span>
-                          <button
-                            class="history-delete-btn"
-                            @click=${() => this._deleteDose(this._historyMedication.id, record.timestamp)}
-                            title="Delete this record"
-                          >
-                            <ha-icon icon="mdi:delete"></ha-icon>
-                          </button>
-                        </div>
-                      `)}
-                    </div>
-                  `}
+      .form {
+        display: grid;
+        gap: 16px;
+      }
+      .form-section {
+        display: grid;
+        gap: 12px;
+        padding-top: 16px;
+        border-top: 1px solid var(--mt-border);
+      }
+      .section-label {
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--mt-muted);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .row.three {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .narrow .row,
+      .narrow .row.three {
+        grid-template-columns: 1fr;
+      }
+      .field {
+        display: grid;
+        gap: 4px;
+        align-content: start;
+      }
+      .label {
+        font-size: 13px;
+        color: var(--mt-muted);
+      }
+      .hint {
+        display: block;
+        font-size: 12px;
+        color: var(--mt-muted);
+      }
+      .error-text {
+        font-size: 12px;
+        color: var(--mt-missed);
+      }
+      input[type="text"],
+      input[type="number"],
+      input[type="date"],
+      input[type="time"],
+      input[type="datetime-local"],
+      textarea {
+        font: inherit;
+        color: var(--primary-text-color);
+        background: var(--input-fill-color, rgba(127, 127, 127, 0.08));
+        border: 1px solid var(--mt-border);
+        border-bottom: 2px solid var(--mt-border);
+        border-radius: 6px 6px 0 0;
+        padding: 10px 12px;
+        width: 100%;
+        min-height: 42px;
+        color-scheme: light dark;
+      }
+      textarea {
+        resize: vertical;
+      }
+      input:focus,
+      textarea:focus {
+        outline: none;
+        border-bottom-color: var(--primary-color);
+      }
+      .field.invalid input,
+      .field.invalid textarea {
+        border-bottom-color: var(--mt-missed);
+      }
+      .segmented {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .segmented button {
+        all: unset;
+        cursor: pointer;
+        padding: 7px 12px;
+        border-radius: 16px;
+        border: 1px solid var(--mt-border);
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .segmented button.selected {
+        background: color-mix(in srgb, var(--primary-color) 16%, transparent);
+        border-color: var(--primary-color);
+        color: var(--primary-color);
+      }
+      .segmented button:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 1px;
+      }
+      .times {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .time-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+      }
+      .time-chip input {
+        width: 132px;
+      }
+      .switch-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        cursor: pointer;
+      }
+      .switch-row .label {
+        color: var(--primary-text-color);
+        font-size: 15px;
+      }
+      .switch {
+        appearance: none;
+        flex: none;
+        width: 40px;
+        height: 22px;
+        border-radius: 11px;
+        background: rgba(127, 127, 127, 0.35);
+        position: relative;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      .switch::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #fff;
+        transition: transform 0.15s;
+      }
+      .switch:checked {
+        background: var(--primary-color);
+      }
+      .switch:checked::after {
+        transform: translateX(18px);
+      }
+      .switch:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
 
-                <div class="backfill-section">
-                  <div class="backfill-title">Mark a missed dose as taken</div>
-                  <div class="form-field">
-                    <label class="form-label">Date & Time</label>
-                    <input
-                      class="form-input"
-                      type="datetime-local"
-                      .value=${this._backfillDatetime}
-                      @input=${(e) => this._backfillDatetime = e.target.value}
-                    />
-                  </div>
-                  <button
-                    class="dialog-button save-button"
-                    @click=${() => this._backfillDose()}
-                  >
-                    Mark as Taken
-                  </button>
-                </div>
+      .log-past {
+        display: grid;
+        gap: 8px;
+        padding-bottom: 16px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid var(--mt-border);
+      }
+      .log-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .log-row input {
+        flex: 1 1 200px;
+        width: auto;
+      }
+      .segmented.small button {
+        padding: 6px 10px;
+      }
+      .history-day {
+        padding: 8px 0;
+      }
+      .history-date {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--mt-muted);
+        margin-bottom: 4px;
+      }
+      .history-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 36px;
+      }
+      .history-row ha-icon.ok {
+        color: var(--mt-taken);
+      }
+      .history-row ha-icon.skip {
+        color: var(--mt-skipped);
+      }
+      .history-time {
+        width: 76px;
+        font-variant-numeric: tabular-nums;
+      }
+      .history-kind {
+        flex: 1;
+        color: var(--mt-muted);
+        min-width: 0;
+      }
 
-                <div class="dialog-actions">
-                  <button class="dialog-button cancel-button" @click=${this._hideHistoryDialog}>Close</button>
-                </div>
-              </div>
-            </div>
-          `
-        : ""}
-
-      ${this._showUpdateSupplyDialog
-        ? html`
-            <div class="dialog-overlay" @click=${this._hideUpdateSupplyDialog}>
-              <div class="dialog refill-dialog" @click=${(e) => e.stopPropagation()}>
-                <div class="dialog-header">
-                  <h2 class="dialog-title">Set Supply</h2>
-                  <button
-                    class="close-button"
-                    @click=${this._hideUpdateSupplyDialog}
-                  >
-                    ×
-                  </button>
-                </div>
-
-                <div class="form-field">
-                  <label class="form-label">Current Supply (units)</label>
-                  <input
-                    class="form-input"
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    .value=${this._updateSupplyAmount}
-                    @input=${(e) => this._updateSupplyAmount = parseFloat(e.target.value) || 0}
-                  />
-                  <p class="form-hint">This will set the supply to an exact count, replacing the current value.</p>
-                </div>
-
-                <div class="dialog-actions">
-                  <button
-                    class="dialog-button cancel-button"
-                    @click=${() => this._hideUpdateSupplyDialog()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    class="dialog-button save-button"
-                    @click=${() => this._updateSupply()}
-                  >
-                    Update Supply
-                  </button>
-                </div>
-              </div>
-            </div>
-          `
-        : ""}
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        transform: translateX(-50%);
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        max-width: calc(100vw - 32px);
+        padding: 8px 8px 8px 16px;
+        min-height: 48px;
+        border-radius: 8px;
+        background: #323232;
+        color: #fff;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+        animation: rise 0.2s ease-out;
+      }
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translate(-50%, 12px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .toast,
+        .ring .value {
+          animation: none;
+          transition: none;
+        }
+      }
     `;
   }
 }
 
-// Register the custom element
-customElements.define("medication-tracker-panel", MedicationTrackerPanel);
+if (!customElements.get("medication-tracker-panel")) {
+  customElements.define("medication-tracker-panel", MedicationTrackerPanel);
+}

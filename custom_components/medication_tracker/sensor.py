@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from typing import Any
 
@@ -13,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_DAILY_CONSUMPTION,
@@ -26,6 +28,7 @@ from .const import (
 )
 from .coordinator import MedicationCoordinator
 from .models import MedicationEntry
+from .schedule import adherence_stats
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -142,12 +145,8 @@ class MedicationStatusSensor(CoordinatorEntity, SensorEntity):
         if medication.data.notes:
             attributes["notes"] = medication.data.notes
 
-        # Expose last 60 days of dose history for the panel
-        from datetime import timezone
-        cutoff = medication.last_taken  # just used for reference; use timedelta below
-        import datetime as dt_module
-        now = dt_module.datetime.now(tz=timezone.utc)
-        cutoff_date = now - dt_module.timedelta(days=60)
+        # Last 60 days of dose history (kept for dashboards and automations)
+        cutoff_date = dt_util.now() - timedelta(days=60)
         attributes["dose_history"] = [
             record.to_dict()
             for record in medication.dose_history
@@ -208,11 +207,19 @@ class MedicationAdherenceSensor(CoordinatorEntity, SensorEntity):
         total_doses = len(medication.dose_history)
         taken_doses = sum(1 for record in medication.dose_history if record.taken)
 
+        now = dt_util.now()
+        stats_30 = adherence_stats(medication, now, days=30)
+        stats_7 = adherence_stats(medication, now, days=7)
         return {
             "medication_name": medication.data.name,
             "total_doses": total_doses,
             "taken_doses": taken_doses,
             ATTR_MISSED_DOSES: medication.missed_doses,
+            # Schedule-based: scheduled doses taken vs. scheduled doses due
+            "adherence_7d": stats_7["rate"],
+            "adherence_30d": stats_30["rate"],
+            "missed_scheduled_30d": stats_30["missed"],
+            "streak_days": stats_30["streak"],
         }
 
 

@@ -9,9 +9,11 @@ from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import MedicationCoordinator
+from .schedule import SLOT_MISSED, slot_outcomes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +84,31 @@ class MedicationTrackerCalendar(CalendarEntity):
                         uid=f"{DOMAIN}_{medication_id}_{dose_time.isoformat()}",
                     )
                     events.append(event)
+
+            # Scheduled doses that were never taken or skipped
+            now = dt_util.now()
+            for slot in slot_outcomes(
+                medication, start_date, min(end_date, now), now
+            ):
+                if slot.status != SLOT_MISSED:
+                    continue
+                events.append(
+                    CalendarEvent(
+                        start=slot.scheduled,
+                        end=slot.scheduled + timedelta(minutes=5),
+                        summary=(
+                            f"⚠️ Missed: {medication.data.name} "
+                            f"({medication.data.dosage})"
+                        ),
+                        description=(
+                            f"Medication: {medication.data.name}\n"
+                            f"Dosage: {medication.data.dosage}\n"
+                            "Status: Missed\n"
+                            f"Scheduled: {slot.scheduled.strftime('%I:%M %p')}"
+                        ),
+                        uid=f"{DOMAIN}_{medication_id}_missed_{slot.scheduled.isoformat()}",
+                    )
+                )
 
             # Add estimated refill date event if enabled
             if (

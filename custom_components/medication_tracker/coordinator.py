@@ -42,6 +42,8 @@ class MedicationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._medications: dict[str, MedicationEntry] = {}
         self._entity_creation_callbacks: dict[str, Callable[..., Any]] = {}
         self._config_entry_id: str = config_entry.entry_id
+        # Set by async_setup_entry; read by the panel feed
+        self.reminders: Any = None
 
     def _fire_event(self, event_type: str, event_data: dict[str, Any]) -> None:
         """Fire a Home Assistant event."""

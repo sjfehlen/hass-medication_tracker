@@ -56,6 +56,8 @@ add_medication:
         select:
           options:
             - daily
+            - every_n_hours
+            - every_n_days
             - weekly
             - monthly
             - as_needed
@@ -77,6 +79,50 @@ add_medication:
       required: false
       selector:
         date:
+    interval_hours:
+      name: Interval (hours)
+      description: Hours between doses for the every_n_hours schedule. The first time in Times is the anchor.
+      required: false
+      selector:
+        number:
+          min: 0.25
+          max: 168
+          step: 0.25
+          mode: box
+    interval_days:
+      name: Interval (days)
+      description: Days between doses for the every_n_days schedule, counted from the start date.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 365
+          mode: box
+    max_doses_per_day:
+      name: Max Doses per 24 Hours
+      description: For as-needed medications, the most doses allowed in any 24 hours. 0 means no limit.
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 48
+          mode: box
+    min_hours_between:
+      name: Min Hours Between Doses
+      description: For as-needed medications, the minimum wait between doses. 0 means no limit.
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 168
+          step: 0.25
+          mode: box
+    reminders_enabled:
+      name: Phone Reminders
+      description: Send phone reminders for this medication when reminders are configured.
+      required: false
+      selector:
+        boolean:
     notes:
       name: Notes
       description: Optional notes about the medication.
@@ -168,6 +214,8 @@ update_medication:
         select:
           options:
             - daily
+            - every_n_hours
+            - every_n_days
             - weekly
             - monthly
             - as_needed
@@ -185,10 +233,54 @@ update_medication:
         date:
     end_date:
       name: End Date
-      description: The date to stop taking this medication (optional - will keep existing if not provided).
+      description: The date to stop taking this medication (optional - will keep existing if not provided; an empty value clears it).
       required: false
       selector:
         date:
+    interval_hours:
+      name: Interval (hours)
+      description: Hours between doses for the every_n_hours schedule. The first time in Times is the anchor (optional - will keep existing if not provided).
+      required: false
+      selector:
+        number:
+          min: 0.25
+          max: 168
+          step: 0.25
+          mode: box
+    interval_days:
+      name: Interval (days)
+      description: Days between doses for the every_n_days schedule, counted from the start date (optional - will keep existing if not provided).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 365
+          mode: box
+    max_doses_per_day:
+      name: Max Doses per 24 Hours
+      description: For as-needed medications, the most doses allowed in any 24 hours. 0 means no limit (optional - will keep existing if not provided).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 48
+          mode: box
+    min_hours_between:
+      name: Min Hours Between Doses
+      description: For as-needed medications, the minimum wait between doses. 0 means no limit (optional - will keep existing if not provided).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 168
+          step: 0.25
+          mode: box
+    reminders_enabled:
+      name: Phone Reminders
+      description: Send phone reminders for this medication when reminders are configured (optional - will keep existing if not provided).
+      required: false
+      selector:
+        boolean:
     notes:
       name: Notes
       description: Optional notes about the medication (optional - will keep existing if not provided).

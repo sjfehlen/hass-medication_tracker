@@ -1,3 +1,15 @@
+v1.5.0
+- FEATURE: Redesigned panel with Today, Medications and Insights tabs, live updates, dark mode and a phone layout
+- FEATURE: Phone reminders with Take / Skip / Snooze buttons, repeats, and automatic clearing (set up under Configure)
+- FEATURE: New schedules: every N hours and every N days
+- FEATURE: As-needed limits: max doses per 24 hours and minimum hours between doses
+- FEATURE: Adherence stats: 7/30-day adherence, missed doses and streaks (also added as adherence sensor attributes)
+- FEATURE: Missed doses now appear on the calendar
+- FEATURE: Per-medication reminder toggle; end dates can now be cleared
+- BUGFIX: Backfilled doses were stored out of order, which could give the wrong "last taken" time and status
+- BUGFIX: The delete_dose service is now removed when the integration unloads
+- Panel script URL now includes the version, so browsers load the new panel after updating
+
 v1.4.2
 - BUGFIX: Fixed incorrect "taken" status for not_due medications (regression of bug fixed in 1.3.0)
 - BUGFIX: Implemented correct logic for weekly and monthly medications. Before they were basically unusable as I battled bugs with daily meds like crazy.

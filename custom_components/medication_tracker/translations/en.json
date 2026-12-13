@@ -17,8 +17,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Medication Tracker Options",
-        "description": "Configure options for the Medication Tracker integration."
+        "title": "Medication Tracker options",
+        "description": "Choose which phones get dose reminders. Reminders have Take, Skip and Snooze buttons.",
+        "data": {
+          "notify_targets": "Notify services",
+          "repeat_minutes": "Repeat reminder every (minutes)",
+          "snooze_minutes": "Snooze length (minutes)",
+          "notify_low_supply": "Also notify when supply runs low"
+        },
+        "data_description": {
+          "notify_targets": "For example notify.mobile_app_your_phone. Leave empty to turn reminders off.",
+          "repeat_minutes": "How often to repeat an unanswered reminder (up to 4 times). 0 sends it once."
+        }
       }
     }
   },
@@ -30,6 +40,10 @@
         "medication_id": {
           "name": "Medication ID",
           "description": "The ID of the medication to mark as taken."
+        },
+        "datetime": {
+          "name": "Date & Time",
+          "description": "When the medication was taken (optional - defaults to now)."
         }
       }
     },
@@ -40,6 +54,10 @@
         "medication_id": {
           "name": "Medication ID",
           "description": "The ID of the medication to mark as skipped."
+        },
+        "datetime": {
+          "name": "Date & Time",
+          "description": "When the medication was skipped (optional - defaults to now)."
         }
       }
     },
@@ -66,6 +84,54 @@
         "notes": {
           "name": "Notes",
           "description": "Optional notes about the medication."
+        },
+        "start_date": {
+          "name": "Start Date",
+          "description": "The date to start taking this medication (optional)."
+        },
+        "end_date": {
+          "name": "End Date",
+          "description": "The date to stop taking this medication (optional)."
+        },
+        "interval_hours": {
+          "name": "Interval (hours)",
+          "description": "Hours between doses for the every_n_hours schedule."
+        },
+        "interval_days": {
+          "name": "Interval (days)",
+          "description": "Days between doses for the every_n_days schedule."
+        },
+        "max_doses_per_day": {
+          "name": "Max doses per 24 hours",
+          "description": "As-needed limit. 0 means no limit."
+        },
+        "min_hours_between": {
+          "name": "Min hours between doses",
+          "description": "As-needed limit. 0 means no limit."
+        },
+        "reminders_enabled": {
+          "name": "Phone reminders",
+          "description": "Send phone reminders for this medication."
+        },
+        "supply_tracking_enabled": {
+          "name": "Enable Supply Tracking",
+          "description": "Enable supply tracking for this medication."
+        },
+        "current_supply": {
+          "name": "Current Supply",
+          "description": "Current number of units in stock."
+        },
+        "pills_per_dose": {
+          "name": "Units Per Dose",
+          "description": "Number of units taken per dose."
+        },
+        "refill_reminder_threshold": {
+          "name": "Refill Reminder Threshold",
+          "description": "Days of supply remaining before triggering low supply alert."
+        },
+        "show_refill_on_calendar": {
+          "name": "Show Refill on Calendar",
+          "description": "Display estimated refill date on the medication calendar."
         }
       }
     },
@@ -126,6 +192,34 @@
         "show_refill_on_calendar": {
           "name": "Show Refill on Calendar",
           "description": "Display estimated refill date on the medication calendar."
+        },
+        "start_date": {
+          "name": "Start Date",
+          "description": "The date to start taking this medication (optional - will keep existing if not provided)."
+        },
+        "end_date": {
+          "name": "End Date",
+          "description": "The date to stop taking this medication (optional - will keep existing if not provided; an empty value clears it)."
+        },
+        "interval_hours": {
+          "name": "Interval (hours)",
+          "description": "Hours between doses for the every_n_hours schedule."
+        },
+        "interval_days": {
+          "name": "Interval (days)",
+          "description": "Days between doses for the every_n_days schedule."
+        },
+        "max_doses_per_day": {
+          "name": "Max doses per 24 hours",
+          "description": "As-needed limit. 0 means no limit."
+        },
+        "min_hours_between": {
+          "name": "Min hours between doses",
+          "description": "As-needed limit. 0 means no limit."
+        },
+        "reminders_enabled": {
+          "name": "Phone reminders",
+          "description": "Send phone reminders for this medication."
         }
       }
     },
@@ -158,6 +252,20 @@
         "current_supply": {
           "name": "Current Supply",
           "description": "The new supply count."
+        }
+      }
+    },
+    "delete_dose": {
+      "name": "Delete Dose",
+      "description": "Delete a specific dose record from a medication's history. If the dose was taken, the supply will be restored.",
+      "fields": {
+        "medication_id": {
+          "name": "Medication ID",
+          "description": "The ID of the medication."
+        },
+        "timestamp": {
+          "name": "Timestamp",
+          "description": "The ISO timestamp of the dose record to delete."
         }
       }
     }

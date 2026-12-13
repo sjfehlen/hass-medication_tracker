@@ -152,18 +152,39 @@ automation:
 The integration includes a dedicated web panel accessible at `/medication_tracker` for easy medication management:
 
 ### Panel Features:
-- **Real-time Updates**: Automatically refreshes every 30 seconds and on entity state changes
-- **Manual Refresh**: Click the refresh button for immediate updates
-- **Add Medications**: User-friendly form with time pickers and date selection
-- **Edit Medications**: Modify existing medications without removing and re-adding
-- **Visual Status**: Color-coded medication cards showing current status
-- **Take/Skip Actions**: Quick action buttons for each medication
-- **Responsive Design**: Works on desktop and mobile devices
+- **Today**: a timeline of today's doses grouped into morning, afternoon, evening and night, with Take, Skip and Undo on each dose, a progress ring, refill alerts, and as-needed medications with their limits
+- **Medications**: a card per medication with its schedule, next dose, supply bar and adherence, plus Edit, History (log or delete past doses) and Refill
+- **Insights**: 7- and 30-day adherence, streaks, and a 30-day calendar strip per medication; as-needed medications show how often they were taken
+- **Live updates**: the panel listens to the integration directly, so changes show up instantly
+- Follows your Home Assistant theme, including dark mode, and works on phones
 
 ### Accessing the Panel:
 1. Add "Medication Tracker" to your sidebar via Settings → Dashboards → Add to sidebar
 2. Navigate directly to `http://your-home-assistant:8123/medication_tracker`
 3. Panel automatically persists after Home Assistant restarts
+
+## 🔔 Phone Reminders
+
+Go to **Settings → Devices & services → Medication Tracker → Configure** and pick one or more notify services (for example `notify.mobile_app_your_phone`).
+
+- A reminder is sent when a dose becomes due, with **Take**, **Skip** and **Snooze** buttons
+- Unanswered reminders repeat (every 30 minutes by default, up to 4 times)
+- The notification clears itself once the dose is taken or skipped, from anywhere
+- Optional low-supply notifications
+- Reminders can be turned off for individual medications in the editor
+
+## 🗓️ Schedules
+
+| Frequency | How it works |
+|---|---|
+| `daily` | One or more times every day |
+| `every_n_hours` | Every N hours (`interval_hours`), starting from the first time on the start date |
+| `every_n_days` | At the given times every N days (`interval_days`), counted from the start date |
+| `weekly` | Once a week on the weekday of the start date |
+| `monthly` | Once a month on the day of the start date (clamped to the end of short months) |
+| `as_needed` | No schedule. Optional `max_doses_per_day` (rolling 24 hours) and `min_hours_between` limits |
+
+Doses are matched to their scheduled slot, so a late dose counts for the slot it belongs to and a missed slot stays missed. Missed doses appear on the calendar.
 
 ## 🔧 How Device-Based Organization Works
 
