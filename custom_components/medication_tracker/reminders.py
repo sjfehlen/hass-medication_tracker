@@ -147,6 +147,18 @@ class ReminderPlanner:
         state.showing = True
 
 
+def available_targets(hass: HomeAssistant) -> list[str]:
+    """Notify services a reminder can go to, phones first.
+
+    Only mobile_app targets support the Taken / Skip / Snooze buttons.
+    """
+    services = hass.services.async_services_for_domain("notify")
+    return sorted(
+        (name for name in services if name not in ("notify", "send_message")),
+        key=lambda name: (not name.startswith("mobile_app_"), name),
+    )
+
+
 def _tag(medication_id: str) -> str:
     return f"{DOMAIN}_{medication_id}"
 
@@ -176,26 +188,46 @@ class ReminderManager:
         self.notify_low_supply: bool = options.get(OPT_NOTIFY_LOW_SUPPLY, True)
         self.planner = ReminderPlanner()
         self._unsubs: list[Callable[[], None]] = []
+        # Where each medication's showing reminder went, so it is cleared there
+        self._sent_to: dict[str, list[str]] = {}
+
+    def _medications(self) -> list[MedicationEntry]:
+        if not self.coordinator.data:
+            return []
+        return list(self.coordinator.data.get("medications", {}).values())
 
     @property
     def enabled(self) -> bool:
-        """Whether any notify target is configured."""
-        return bool(self.targets)
+        """Whether any reminder can be sent: default phones, or a medication's own."""
+        return bool(self.targets) or any(
+            medication.data.reminder_targets for medication in self._medications()
+        )
+
+    def reminder_targets(self, medication: MedicationEntry) -> list[str]:
+        """Phones for a medication's dose reminders (its own, else the defaults)."""
+        return list(medication.data.reminder_targets or self.targets)
+
+    def low_supply_enabled(self, medication: MedicationEntry) -> bool:
+        """Whether a medication sends low-stock alerts (its own choice, else the default)."""
+        if medication.data.low_supply_alerts is None:
+            return self.notify_low_supply
+        return medication.data.low_supply_alerts
+
+    def low_supply_targets(self, medication: MedicationEntry) -> list[str]:
+        """Phones for a medication's low-stock alerts (its own, else the defaults)."""
+        return list(medication.data.low_supply_targets or self.targets)
 
     def start(self) -> None:
-        """Start listening (no-op without notify targets)."""
-        if not self.enabled:
-            return
+        """Start listening; medications without any phone are skipped as they come."""
         self._unsubs.append(self.coordinator.async_add_listener(self._handle_update))
         self._unsubs.append(
             self.hass.bus.async_listen(EVENT_NOTIFICATION_ACTION, self._handle_action)
         )
-        if self.notify_low_supply:
-            self._unsubs.append(
-                self.hass.bus.async_listen(
-                    EVENT_MEDICATION_LOW_SUPPLY, self._handle_low_supply
-                )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                EVENT_MEDICATION_LOW_SUPPLY, self._handle_low_supply
             )
+        )
         self._handle_update()
 
     def stop(self) -> None:
@@ -207,15 +239,16 @@ class ReminderManager:
     def _handle_update(self) -> None:
         if not self.coordinator.data:
             return
-        medications = self.coordinator.data.get("medications", {}).values()
+        # A medication with no phone to remind is left out (and so cleared)
+        medications = [m for m in self._medications() if self.reminder_targets(m)]
         plan = self.planner.plan(medications, dt_util.now(), self.repeat)
         for medication, slot in plan.send:
             self.hass.async_create_task(self._async_send_reminder(medication, slot))
         for medication_id in plan.clear:
             self.hass.async_create_task(self._async_clear(medication_id))
 
-    async def _async_notify(self, payload: dict[str, Any]) -> None:
-        for target in self.targets:
+    async def _async_notify(self, targets: list[str], payload: dict[str, Any]) -> None:
+        for target in targets:
             try:
                 await self.hass.services.async_call(
                     "notify", target, payload, blocking=False
@@ -233,7 +266,10 @@ class ReminderManager:
         message = f"{medication.data.dosage} · {when}"
         if medication.data.notes:
             message += f"\n{medication.data.notes}"
+        targets = self.reminder_targets(medication)
+        self._sent_to[medication.id] = targets
         await self._async_notify(
+            targets,
             {
                 "title": f"💊 Time for {medication.data.name}",
                 "message": message,
@@ -266,8 +302,13 @@ class ReminderManager:
         )
 
     async def _async_clear(self, medication_id: str) -> None:
+        targets = self._sent_to.pop(medication_id, None)
+        if targets is None:
+            medication = self.coordinator.get_medication(medication_id)
+            targets = self.reminder_targets(medication) if medication else self.targets
         await self._async_notify(
-            {"message": "clear_notification", "data": {"tag": _tag(medication_id)}}
+            targets,
+            {"message": "clear_notification", "data": {"tag": _tag(medication_id)}},
         )
 
     async def _handle_action(self, event: Event) -> None:
@@ -291,9 +332,16 @@ class ReminderManager:
             )
 
     async def _handle_low_supply(self, event: Event) -> None:
+        medication = self.coordinator.get_medication(event.data.get("medication_id", ""))
+        if medication is None or not self.low_supply_enabled(medication):
+            return
+        targets = self.low_supply_targets(medication)
+        if not targets:
+            return
         days = event.data.get("days_remaining")
         left = f"about {days:g} days left" if days is not None else "running low"
         await self._async_notify(
+            targets,
             {
                 "title": f"💊 Refill {event.data.get('medication_name', 'medication')}",
                 "message": f"{event.data.get('current_supply')} left, {left}.",

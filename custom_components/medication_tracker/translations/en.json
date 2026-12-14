@@ -18,15 +18,15 @@
     "step": {
       "init": {
         "title": "Medication Tracker options",
-        "description": "Choose which phones get dose reminders. Reminders have Take, Skip and Snooze buttons.",
+        "description": "Choose the default phones for dose reminders and low-stock alerts. Reminders have Take, Skip and Snooze buttons. Each medication can pick its own phones, and turn either kind of notification off, in its editor.",
         "data": {
-          "notify_targets": "Notify services",
+          "notify_targets": "Default phones",
           "repeat_minutes": "Repeat reminder every (minutes)",
           "snooze_minutes": "Snooze length (minutes)",
-          "notify_low_supply": "Also notify when supply runs low"
+          "notify_low_supply": "Low-stock alerts on by default"
         },
         "data_description": {
-          "notify_targets": "For example notify.mobile_app_your_phone. Leave empty to turn reminders off.",
+          "notify_targets": "For example notify.mobile_app_your_phone. Medications that pick their own phones use those instead. Leave empty to only notify medications that have their own phones.",
           "repeat_minutes": "How often to repeat an unanswered reminder (up to 4 times). 0 sends it once."
         }
       }
@@ -116,6 +116,22 @@
         "reminders_enabled": {
           "name": "Phone reminders",
           "description": "Send phone reminders for this medication."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Who this medication is for. Leave empty for a shared medication."
+        },
+        "reminder_targets": {
+          "name": "Reminder phones",
+          "description": "Notify services for this medication's dose reminders. Empty uses the default phones."
+        },
+        "low_supply_alerts": {
+          "name": "Low-stock alerts",
+          "description": "Send an alert when this medication runs low. Leave out to use the default."
+        },
+        "low_supply_targets": {
+          "name": "Low-stock alert phones",
+          "description": "Notify services for this medication's low-stock alerts. Empty uses the default phones."
         },
         "supply_tracking_enabled": {
           "name": "Enable Supply Tracking",
@@ -224,6 +240,22 @@
         "reminders_enabled": {
           "name": "Phone reminders",
           "description": "Send phone reminders for this medication."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Who this medication is for. Leave empty for a shared medication."
+        },
+        "reminder_targets": {
+          "name": "Reminder phones",
+          "description": "Notify services for this medication's dose reminders. Empty uses the default phones."
+        },
+        "low_supply_alerts": {
+          "name": "Low-stock alerts",
+          "description": "Send an alert when this medication runs low. Leave out to use the default."
+        },
+        "low_supply_targets": {
+          "name": "Low-stock alert phones",
+          "description": "Notify services for this medication's low-stock alerts. Empty uses the default phones."
         }
       }
     },

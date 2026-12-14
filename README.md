@@ -184,6 +184,10 @@ Go to **Settings → Devices & services → Medication Tracker → Configure** a
 | `monthly` | Once a month on the day of the start date (clamped to the end of short months) |
 | `as_needed` | No schedule. Optional `max_doses_per_day` (rolling 24 hours) and `min_hours_between` limits |
 
+**Assigning medications to people:** set **For** in the editor (or `person: person.kenzi` on `add_medication` / `update_medication`, `""` to clear) to make a medication someone's. Once any medication is assigned, the panel shows a filter (Everyone, or one person), which starts on the person linked to the logged-in user and is remembered per browser. Filtering to a person shows their medications plus the shared ones. The status sensor gets a `person` attribute for automations.
+
+**Notifications per medication:** under Configure you pick the default phones. In a medication's editor you can turn its dose reminders and its low-stock alert on or off, and pick which phones get each. With no phones picked it uses the defaults. The services take the same settings: `reminder_targets` and `low_supply_targets` (lists of notify services such as `mobile_app_kenzis_phone`) and `low_supply_alerts`.
+
 **Who took it (as-needed):** for shared medications like cold medicine, the panel shows a chip for each Home Assistant person, defaulting to the person linked to the logged-in user. Each dose records who took it, and the limits are counted per person. A dose with no person recorded (for example from the Take button entity) counts toward everyone's limits, to stay on the safe side.
 
 Doses are matched to their scheduled slot, so a late dose counts for the slot it belongs to and a missed slot stays missed. Missed doses appear on the calendar.
@@ -269,6 +273,7 @@ Add a new medication to track.
 - `start_date`: Optional start date (when to begin taking the medication)
 - `end_date`: Optional end date (when to stop taking the medication)
 - `notes`: Optional notes
+- `person`: Optional person this medication is for, e.g. `person.kenzi`. Leave out for a shared medication
 
 ### `medication_tracker.update_medication`
 Update an existing medication's details.
@@ -282,6 +287,7 @@ Update an existing medication's details.
 - `start_date`: Updated start date (optional)
 - `end_date`: Updated end date (optional)
 - `notes`: Updated notes (optional)
+- `person`: Updated person (optional); `""` makes the medication shared
 
 ### `medication_tracker.remove_medication`
 Remove a medication from tracking.

@@ -577,6 +577,31 @@ class TestMedicationDataSerialization:
         med.record_dose_taken(when, taken_by="person.kenzi")
         assert med.dose_history[-1].taken_by == "person.kenzi"
 
+    def test_medication_person_round_trip(self) -> None:
+        """The person a medication belongs to survives a save and reload."""
+        data = MedicationData(name="Allergy", dosage="1", frequency="daily", person="person.kenzi")
+        assert MedicationData.from_dict(data.to_dict()).person == "person.kenzi"
+        legacy = {"name": "Old", "dosage": "1", "frequency": "daily"}
+        assert MedicationData.from_dict(legacy).person is None
+
+    def test_medication_notification_settings_round_trip(self) -> None:
+        """Per-medication phones and low-stock switch survive a reload; old data uses defaults."""
+        data = MedicationData(
+            name="Allergy",
+            dosage="1",
+            frequency="daily",
+            reminder_targets=["mobile_app_kenzi"],
+            low_supply_alerts=False,
+            low_supply_targets=["mobile_app_sam"],
+        )
+        restored = MedicationData.from_dict(data.to_dict())
+        assert restored.reminder_targets == ["mobile_app_kenzi"]
+        assert restored.low_supply_alerts is False
+        assert restored.low_supply_targets == ["mobile_app_sam"]
+        legacy = MedicationData.from_dict({"name": "Old", "dosage": "1", "frequency": "daily"})
+        assert legacy.reminder_targets == [] and legacy.low_supply_targets == []
+        assert legacy.low_supply_alerts is None
+
     def test_medication_entry_serialization(self) -> None:
         """Test MedicationEntry serialization and deserialization."""
         med_data = MedicationData(

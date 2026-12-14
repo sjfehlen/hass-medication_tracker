@@ -30,6 +30,10 @@ CONF_INTERVAL_DAYS: Final = "interval_days"
 CONF_MAX_DOSES_PER_DAY: Final = "max_doses_per_day"
 CONF_MIN_HOURS_BETWEEN: Final = "min_hours_between"
 CONF_REMINDERS_ENABLED: Final = "reminders_enabled"
+CONF_PERSON: Final = "person"
+CONF_REMINDER_TARGETS: Final = "reminder_targets"
+CONF_LOW_SUPPLY_ALERTS: Final = "low_supply_alerts"
+CONF_LOW_SUPPLY_TARGETS: Final = "low_supply_targets"
 
 # Integration options (phone reminders)
 OPT_NOTIFY_TARGETS: Final = "notify_targets"

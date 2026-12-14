@@ -43,6 +43,8 @@ const STATUS_LABELS = {
   not_due: "Not due",
 };
 
+const FILTER_KEY = "medication_tracker.person_filter";
+
 const EMPTY_FORM = () => ({
   name: "",
   dosage: "",
@@ -56,6 +58,10 @@ const EMPTY_FORM = () => ({
   max_doses_per_day: "",
   min_hours_between: "",
   reminders_enabled: true,
+  person: "",
+  reminder_targets: [],
+  low_supply_alerts: true,
+  low_supply_targets: [],
   supply_tracking_enabled: false,
   current_supply: "",
   pills_per_dose: 1,
@@ -78,6 +84,7 @@ class MedicationTrackerPanel extends LitElement {
       _toast: { state: true },
       _busy: { state: true },
       _prnPerson: { state: true },
+      _filter: { state: true },
     };
   }
 
@@ -92,6 +99,11 @@ class MedicationTrackerPanel extends LitElement {
     this._toast = null;
     this._busy = false;
     this._prnPerson = {};
+    try {
+      this._filter = localStorage.getItem(FILTER_KEY);
+    } catch (_err) {
+      this._filter = null;
+    }
     this._unsub = null;
     this._connection = null;
     this._clock = null;
@@ -170,11 +182,67 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   // Who an as-needed dose is being logged for: the last pick, else the
-  // person linked to this Home Assistant user, else the first person.
+  // person the medication belongs to, else the person the panel is filtered
+  // to, else the person linked to this Home Assistant user, else the first.
   _selectedPerson(med) {
     const picked = this._prnPerson[med.id];
     if (picked) return picked;
+    if (med.person) return med.person;
+    const filter = this._activeFilter;
+    if (filter !== "all") return filter;
     return this._data?.me || this._people[0]?.entity_id || null;
+  }
+
+  // The person filter only appears once a medication belongs to someone.
+  get _filterAvailable() {
+    return this._people.length > 0 && this._meds.some((m) => m.person);
+  }
+
+  // "all", or the person entity whose medications (plus shared ones) show.
+  // Defaults to the person linked to this Home Assistant user.
+  get _activeFilter() {
+    if (!this._filterAvailable) return "all";
+    const wanted = this._filter || this._data?.me || "all";
+    if (wanted === "all") return "all";
+    return this._people.some((p) => p.entity_id === wanted) ? wanted : "all";
+  }
+
+  _setFilter(value) {
+    this._filter = value;
+    try {
+      localStorage.setItem(FILTER_KEY, value);
+    } catch (_err) {
+      // Private mode or storage disabled: the choice lasts until reload
+    }
+  }
+
+  // Medications shown under the current person filter (shared ones always show)
+  get _shown() {
+    const filter = this._activeFilter;
+    if (filter === "all") return this._meds;
+    return this._meds.filter((m) => !m.person || m.person === filter);
+  }
+
+  // A small "for whom" tag, only needed when everyone's medications show
+  _renderOwner(med) {
+    if (!med.person || this._activeFilter !== "all") return nothing;
+    return html`<span class="owner"><ha-icon icon="mdi:account-outline"></ha-icon>${this._personName(med.person)}</span>`;
+  }
+
+  _renderFilter() {
+    if (!this._filterAvailable) return nothing;
+    const active = this._activeFilter;
+    const options = [["all", "Everyone"], ...this._people.map((p) => [p.entity_id, p.name])];
+    return html`<div class="person-filter segmented small" role="radiogroup" aria-label="Show medications for">
+      ${options.map(
+        ([id, label]) => html`<button
+          role="radio"
+          aria-checked=${active === id ? "true" : "false"}
+          class=${active === id ? "selected" : ""}
+          @click=${() => this._setFilter(id)}
+        >${label}</button>`
+      )}
+    </div>`;
   }
 
   _pickPerson(med, entityId) {
@@ -399,6 +467,11 @@ class MedicationTrackerPanel extends LitElement {
             ? html`<div class="loading">Loading medications…</div>`
             : !this._data.loaded
             ? this._renderNotLoaded()
+            : this._meds.length && this._filterAvailable && !this._shown.length
+            ? html`${this._renderFilter()}<div class="card empty small">
+                <ha-icon icon="mdi:account-outline"></ha-icon>
+                <p>No medications for ${this._personName(this._activeFilter)}.</p>
+              </div>`
             : this._tab === "today"
             ? this._renderToday()
             : this._tab === "medications"
@@ -461,7 +534,7 @@ class MedicationTrackerPanel extends LitElement {
 
   _todayEntries() {
     const entries = [];
-    for (const med of this._meds) {
+    for (const med of this._shown) {
       for (const slot of med.today || []) entries.push({ med, slot });
     }
     entries.sort((a, b) => new Date(a.slot.scheduled) - new Date(b.slot.scheduled));
@@ -470,8 +543,8 @@ class MedicationTrackerPanel extends LitElement {
 
   _renderToday() {
     const entries = this._todayEntries();
-    const prn = this._meds.filter((m) => m.frequency === "as_needed" && this._isActive(m));
-    const low = this._meds.filter((m) => m.supply?.enabled && m.supply.low);
+    const prn = this._shown.filter((m) => m.frequency === "as_needed" && this._isActive(m));
+    const low = this._shown.filter((m) => m.supply?.enabled && m.supply.low);
 
     if (!this._meds.length) return this._renderFirstRun();
 
@@ -487,6 +560,7 @@ class MedicationTrackerPanel extends LitElement {
     })).filter((g) => g.items.length);
 
     return html`
+      ${this._renderFilter()}
       ${this._renderSummary(entries)}
       ${low.length ? this._renderRefillAlerts(low) : nothing}
       ${groups.length
@@ -600,7 +674,7 @@ class MedicationTrackerPanel extends LitElement {
         <span class="chip ${status}">${SLOT_LABELS[status] || status}</span>
       </div>
       <div class="dose-body">
-        <div class="dose-name">${med.name}</div>
+        <div class="dose-name">${med.name}${this._renderOwner(med)}</div>
         <div class="dose-detail">${done ? html`${med.dosage} · ${detail}` : detail}</div>
         ${med.notes && !done ? html`<div class="dose-notes">${med.notes}</div>` : nothing}
       </div>
@@ -638,12 +712,12 @@ class MedicationTrackerPanel extends LitElement {
         <ha-icon icon="mdi:pill"></ha-icon>
       </div>
       <div class="dose-body">
-        <div class="dose-name">${med.name}</div>
+        <div class="dose-name">${med.name}${this._renderOwner(med)}</div>
         <div class="dose-detail">${med.dosage}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>
         ${blocked && limits.next_allowed
           ? html`<div class="dose-notes warn">${person ? `${this._personName(person)}'s next` : "Next"} dose allowed at ${this._time(limits.next_allowed)}</div>`
           : nothing}
-        ${this._renderPersonPicker(med, person)}
+        ${med.person ? nothing : this._renderPersonPicker(med, person)}
       </div>
       <div class="dose-actions">
         <button class="btn ${blocked ? "" : "primary"}" ?disabled=${this._busy} @click=${() => this._takePrn(med)}>
@@ -670,9 +744,10 @@ class MedicationTrackerPanel extends LitElement {
 
   _renderMedications() {
     if (!this._meds.length) return this._renderFirstRun();
-    const active = this._meds.filter((m) => this._isActive(m));
-    const inactive = this._meds.filter((m) => !this._isActive(m));
+    const active = this._shown.filter((m) => this._isActive(m));
+    const inactive = this._shown.filter((m) => !this._isActive(m));
     return html`
+      ${this._renderFilter()}
       <div class="grid">${active.map((m) => this._renderMedCard(m))}</div>
       ${inactive.length
         ? html`<h3 class="section-title">Not active</h3>
@@ -692,7 +767,7 @@ class MedicationTrackerPanel extends LitElement {
       <div class="med-head">
         <div class="med-icon"><ha-icon icon=${med.frequency === "as_needed" ? "mdi:hand-heart-outline" : "mdi:pill"}></ha-icon></div>
         <div class="med-title">
-          <div class="med-name">${med.name}</div>
+          <div class="med-name">${med.name}${this._renderOwner(med)}</div>
           <div class="med-dosage">${med.dosage}</div>
         </div>
         ${active && med.frequency !== "as_needed"
@@ -742,8 +817,8 @@ class MedicationTrackerPanel extends LitElement {
   // ---------------------------------------------------------------- insights
 
   _renderInsights() {
-    const scheduled = this._meds.filter((m) => m.frequency !== "as_needed");
-    const prn = this._meds.filter((m) => m.frequency === "as_needed");
+    const scheduled = this._shown.filter((m) => m.frequency !== "as_needed");
+    const prn = this._shown.filter((m) => m.frequency === "as_needed");
     if (!this._meds.length) return this._renderFirstRun();
 
     let taken = 0;
@@ -757,13 +832,16 @@ class MedicationTrackerPanel extends LitElement {
     const overall = resolved ? Math.round((taken / resolved) * 100) : null;
 
     return html`
-      <div class="card overview">
-        <div class="big">${overall == null ? "—" : `${overall}%`}</div>
-        <div>
-          <div class="headline">30-day adherence</div>
-          <div class="sub">${taken} doses taken · ${missed} missed across ${this._plural(scheduled.length, "medication")}</div>
-        </div>
-      </div>
+      ${this._renderFilter()}
+      ${scheduled.length
+        ? html`<div class="card overview">
+            <div class="big">${overall == null ? "—" : `${overall}%`}</div>
+            <div>
+              <div class="headline">30-day adherence</div>
+              <div class="sub">${taken} doses taken · ${missed} missed across ${this._plural(scheduled.length, "medication")}</div>
+            </div>
+          </div>`
+        : nothing}
       ${scheduled.map((m) => this._renderInsightRow(m))}
       ${prn.length
         ? html`<h3 class="section-title">As needed · last 30 days</h3>
@@ -914,6 +992,10 @@ class MedicationTrackerPanel extends LitElement {
         max_doses_per_day: med.max_doses_per_day ?? "",
         min_hours_between: med.min_hours_between ?? "",
         reminders_enabled: med.reminders_enabled !== false,
+        person: med.person || "",
+        reminder_targets: [...(med.reminder_targets || [])],
+        low_supply_alerts: med.low_supply_alerts ?? this._data?.reminders?.low_supply_default ?? true,
+        low_supply_targets: [...(med.low_supply_targets || [])],
         supply_tracking_enabled: !!med.supply?.enabled,
         current_supply: med.supply?.current ?? "",
         pills_per_dose: med.supply?.pills_per_dose ?? 1,
@@ -921,7 +1003,13 @@ class MedicationTrackerPanel extends LitElement {
         show_refill_on_calendar: !!med.supply?.show_on_calendar,
       };
     } else {
-      this._form = EMPTY_FORM();
+      // A new medication starts out belonging to whoever the panel is filtered to
+      const filter = this._activeFilter;
+      this._form = {
+        ...EMPTY_FORM(),
+        person: filter === "all" ? "" : filter,
+        low_supply_alerts: this._data?.reminders?.low_supply_default ?? true,
+      };
     }
     this._formErrors = {};
     this._dialog = { type: "editor", id: med?.id || null };
@@ -992,6 +1080,10 @@ class MedicationTrackerPanel extends LitElement {
       max_doses_per_day: f.frequency === "as_needed" && f.max_doses_per_day !== "" ? Number(f.max_doses_per_day) : 0,
       min_hours_between: f.frequency === "as_needed" && f.min_hours_between !== "" ? Number(f.min_hours_between) : 0,
       reminders_enabled: !!f.reminders_enabled,
+      person: f.person || "",
+      reminder_targets: f.reminder_targets,
+      low_supply_alerts: !!f.low_supply_alerts,
+      low_supply_targets: f.low_supply_targets,
       supply_tracking_enabled: !!f.supply_tracking_enabled,
       pills_per_dose: Number(f.pills_per_dose) || 1,
       refill_reminder_threshold: Math.max(1, Math.round(Number(f.refill_reminder_threshold) || 7)),
@@ -1031,6 +1123,73 @@ class MedicationTrackerPanel extends LitElement {
     </label>`;
   }
 
+  _renderOwnerField() {
+    if (!this._people.length) return nothing;
+    const f = this._form;
+    const options = [["", "Shared"], ...this._people.map((p) => [p.entity_id, p.name])];
+    return html`<div class="field">
+      <span class="label">For</span>
+      <div class="segmented small people" role="radiogroup" aria-label="Who this medication is for">
+        ${options.map(
+          ([id, label]) => html`<button
+            role="radio"
+            aria-checked=${f.person === id ? "true" : "false"}
+            class=${f.person === id ? "selected" : ""}
+            @click=${() => this._set("person", id)}
+          >${label}</button>`
+        )}
+      </div>
+      <span class="hint">${f.person
+        ? "Shows under this person's filter"
+        : f.frequency === "as_needed"
+        ? "Anyone can take it; pick who each time"
+        : "Shows for everyone"}</span>
+    </div>`;
+  }
+
+  // "mobile_app_kenzis_pixel" -> "Kenzis pixel"
+  _phoneName(target) {
+    const name = target.replace(/^notify\./, "").replace(/^mobile_app_/, "").replace(/_/g, " ");
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  }
+
+  _togglePhone(field, target) {
+    const current = this._form[field] || [];
+    this._set(
+      field,
+      current.includes(target) ? current.filter((t) => t !== target) : [...current, target]
+    );
+  }
+
+  // Pick the phones for one kind of notification; none picked = the defaults
+  _renderPhones(field) {
+    const picked = this._form[field] || [];
+    const reminders = this._data?.reminders || {};
+    const defaults = reminders.targets || [];
+    const options = [...new Set([...(reminders.available || []), ...picked])];
+    if (!options.length) {
+      return html`<div class="hint phones-hint">No phones found. Install the Home Assistant app on a phone to get notifications.</div>`;
+    }
+    const hint = picked.length
+      ? "Only the phones picked here"
+      : defaults.length
+      ? `None picked: uses the default phones (${defaults.map((t) => this._phoneName(t)).join(", ")})`
+      : "Pick at least one phone; no default phones are set under Configure";
+    return html`<div class="phones">
+      <div class="segmented small" role="group" aria-label="Send to">
+        ${options.map(
+          (t) => html`<button
+            class=${picked.includes(t) ? "selected" : ""}
+            aria-pressed=${picked.includes(t) ? "true" : "false"}
+            title=${`notify.${t}`}
+            @click=${() => this._togglePhone(field, t)}
+          >${this._phoneName(t)}</button>`
+        )}
+      </div>
+      <span class="hint ${!picked.length && !defaults.length ? "warn" : ""}">${hint}</span>
+    </div>`;
+  }
+
   _toggle(label, field, hint) {
     return html`<label class="switch-row">
       <span>
@@ -1059,6 +1218,7 @@ class MedicationTrackerPanel extends LitElement {
           ${this._field("Name", "name", { placeholder: "e.g. Metformin" })}
           ${this._field("Dosage", "dosage", { placeholder: "e.g. 500 mg" })}
         </div>
+        ${this._renderOwnerField()}
 
         <div class="form-section">
           <div class="section-label">Schedule</div>
@@ -1116,13 +1276,8 @@ class MedicationTrackerPanel extends LitElement {
 
         ${f.frequency !== "as_needed"
           ? html`<div class="form-section">
-              ${this._toggle(
-                "Phone reminders",
-                "reminders_enabled",
-                this._data?.reminders?.enabled
-                  ? "Notify when a dose is due"
-                  : "Choose phones under Settings → Devices & services → Medication Tracker → Configure"
-              )}
+              ${this._toggle("Phone reminders", "reminders_enabled", "Notify when a dose is due")}
+              ${f.reminders_enabled ? this._renderPhones("reminder_targets") : nothing}
             </div>`
           : nothing}
 
@@ -1134,6 +1289,8 @@ class MedicationTrackerPanel extends LitElement {
                 ${this._field("Per dose", "pills_per_dose", { type: "number", min: 0.5, step: 0.5 })}
                 ${this._field("Warn at (days)", "refill_reminder_threshold", { type: "number", min: 1, step: 1 })}
               </div>
+              ${this._toggle("Low-stock alert", "low_supply_alerts", "Notify when supply drops to the warn-at level")}
+              ${f.low_supply_alerts ? this._renderPhones("low_supply_targets") : nothing}
               ${this._toggle("Show refill date on calendar", "show_refill_on_calendar")}`
             : nothing}
         </div>
@@ -2294,6 +2451,39 @@ class MedicationTrackerPanel extends LitElement {
       .segmented.people {
         margin-top: 8px;
         flex-wrap: wrap;
+      }
+      .field .segmented.people {
+        margin-top: 0;
+      }
+      .phones {
+        display: grid;
+        gap: 6px;
+        margin: -4px 0 8px;
+      }
+      .phones .hint.warn {
+        color: var(--warning-color, #e65100);
+      }
+      .person-filter {
+        margin-bottom: 12px;
+        flex-wrap: wrap;
+      }
+      .owner {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        margin-left: 8px;
+        padding: 0 8px 0 4px;
+        border-radius: 999px;
+        background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+        color: var(--mt-muted);
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 20px;
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+      .owner ha-icon {
+        --mdc-icon-size: 14px;
       }
       .people-table {
         display: grid;

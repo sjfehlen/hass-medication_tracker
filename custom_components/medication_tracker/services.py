@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 import voluptuous as vol
 
@@ -31,6 +32,10 @@ from .const import (
     CONF_NOTES,
     CONF_PILLS_PER_DOSE,
     CONF_REFILL_REMINDER_THRESHOLD,
+    CONF_LOW_SUPPLY_ALERTS,
+    CONF_LOW_SUPPLY_TARGETS,
+    CONF_PERSON,
+    CONF_REMINDER_TARGETS,
     CONF_REMINDERS_ENABLED,
     CONF_SHOW_REFILL_ON_CALENDAR,
     CONF_START_DATE,
@@ -54,11 +59,24 @@ from .models import MedicationData
 
 _LOGGER = logging.getLogger(__name__)
 
+PERSON_ENTITY = vol.All(cv.entity_id, cv.entity_domain("person"))
+
+
+def _notify_targets(value: Any) -> list[str]:
+    """Notify service names, accepting "notify.x" or "x"; empty means default."""
+    if value in (None, ""):
+        return []
+    names = [cv.string(item).strip() for item in cv.ensure_list(value)]
+    return [name.removeprefix("notify.") for name in names if name]
+
+
+NOTIFY_TARGETS = vol.All(_notify_targets)
+
 TAKE_MEDICATION_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_MEDICATION_ID): cv.string,
         vol.Optional(ATTR_DATETIME): cv.datetime,
-        vol.Optional(ATTR_TAKEN_BY): vol.All(cv.entity_id, cv.entity_domain("person")),
+        vol.Optional(ATTR_TAKEN_BY): PERSON_ENTITY,
     }
 )
 
@@ -97,6 +115,10 @@ ADD_MEDICATION_SCHEMA = vol.Schema(
             None, vol.All(vol.Coerce(float), vol.Range(min=0, max=168))
         ),
         vol.Optional(CONF_REMINDERS_ENABLED): cv.boolean,
+        vol.Optional(CONF_PERSON): vol.Any(None, "", PERSON_ENTITY),
+        vol.Optional(CONF_REMINDER_TARGETS): NOTIFY_TARGETS,
+        vol.Optional(CONF_LOW_SUPPLY_ALERTS): vol.Any(None, cv.boolean),
+        vol.Optional(CONF_LOW_SUPPLY_TARGETS): NOTIFY_TARGETS,
     }
 )
 
@@ -135,6 +157,12 @@ UPDATE_MEDICATION_SCHEMA = vol.Schema(
             None, vol.All(vol.Coerce(float), vol.Range(min=0, max=168))
         ),
         vol.Optional(CONF_REMINDERS_ENABLED): cv.boolean,
+        # A person entity assigns the medication; "" or null makes it shared
+        vol.Optional(CONF_PERSON): vol.Any(None, "", PERSON_ENTITY),
+        # Empty lists mean "the phones chosen under Configure"
+        vol.Optional(CONF_REMINDER_TARGETS): NOTIFY_TARGETS,
+        vol.Optional(CONF_LOW_SUPPLY_ALERTS): vol.Any(None, cv.boolean),
+        vol.Optional(CONF_LOW_SUPPLY_TARGETS): NOTIFY_TARGETS,
     }
 )
 
@@ -245,6 +273,10 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             max_doses_per_day=call.data.get(CONF_MAX_DOSES_PER_DAY) or None,
             min_hours_between=call.data.get(CONF_MIN_HOURS_BETWEEN) or None,
             reminders_enabled=call.data.get(CONF_REMINDERS_ENABLED, True),
+            person=call.data.get(CONF_PERSON) or None,
+            reminder_targets=call.data.get(CONF_REMINDER_TARGETS, []),
+            low_supply_alerts=call.data.get(CONF_LOW_SUPPLY_ALERTS),
+            low_supply_targets=call.data.get(CONF_LOW_SUPPLY_TARGETS, []),
         )
         _validate_schedule(medication_data)
 
@@ -346,6 +378,16 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             or None,
             reminders_enabled=call.data.get(
                 CONF_REMINDERS_ENABLED, current_medication.data.reminders_enabled
+            ),
+            person=call.data.get(CONF_PERSON, current_medication.data.person) or None,
+            reminder_targets=call.data.get(
+                CONF_REMINDER_TARGETS, current_medication.data.reminder_targets
+            ),
+            low_supply_alerts=call.data.get(
+                CONF_LOW_SUPPLY_ALERTS, current_medication.data.low_supply_alerts
+            ),
+            low_supply_targets=call.data.get(
+                CONF_LOW_SUPPLY_TARGETS, current_medication.data.low_supply_targets
             ),
         )
         _validate_schedule(updated_data)

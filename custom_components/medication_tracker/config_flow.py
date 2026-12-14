@@ -33,6 +33,7 @@ from .const import (
     OPT_REPEAT_MINUTES,
     OPT_SNOOZE_MINUTES,
 )
+from .reminders import available_targets
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,12 +96,7 @@ class MedicationTrackerOptionsFlow(OptionsFlow):
             return self.async_create_entry(data=user_input)
 
         options = self.config_entry.options
-        services = self.hass.services.async_services_for_domain("notify")
-        # Phones first: only mobile_app targets support the Taken/Skip/Snooze buttons
-        targets = sorted(
-            (name for name in services if name not in ("notify", "send_message")),
-            key=lambda name: (not name.startswith("mobile_app_"), name),
-        )
+        targets = available_targets(self.hass)
         current = list(options.get(OPT_NOTIFY_TARGETS, []))
         schema = vol.Schema(
             {

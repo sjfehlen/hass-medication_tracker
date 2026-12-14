@@ -124,6 +124,33 @@ add_medication:
           max: 168
           step: 0.25
           mode: box
+    person:
+      name: Person
+      description: Who this medication is for. Leave empty for a shared medication.
+      required: false
+      selector:
+        entity:
+          domain: person
+    reminder_targets:
+      name: Reminder phones
+      description: Notify services for this medication's dose reminders, e.g. mobile_app_kenzis_phone. Empty uses the default phones.
+      required: false
+      selector:
+        text:
+          multiple: true
+    low_supply_alerts:
+      name: Low-stock alerts
+      description: Send an alert when this medication runs low. Leave out to use the default.
+      required: false
+      selector:
+        boolean:
+    low_supply_targets:
+      name: Low-stock alert phones
+      description: Notify services for this medication's low-stock alerts. Empty uses the default phones.
+      required: false
+      selector:
+        text:
+          multiple: true
     reminders_enabled:
       name: Phone Reminders
       description: Send phone reminders for this medication when reminders are configured.
@@ -282,6 +309,33 @@ update_medication:
           max: 168
           step: 0.25
           mode: box
+    person:
+      name: Person
+      description: Who this medication is for. Clear it to make the medication shared (optional - will keep existing if not provided).
+      required: false
+      selector:
+        entity:
+          domain: person
+    reminder_targets:
+      name: Reminder phones
+      description: Notify services for this medication's dose reminders, e.g. mobile_app_kenzis_phone. Empty uses the default phones.
+      required: false
+      selector:
+        text:
+          multiple: true
+    low_supply_alerts:
+      name: Low-stock alerts
+      description: Send an alert when this medication runs low. Leave out to use the default.
+      required: false
+      selector:
+        boolean:
+    low_supply_targets:
+      name: Low-stock alert phones
+      description: Notify services for this medication's low-stock alerts. Empty uses the default phones.
+      required: false
+      selector:
+        text:
+          multiple: true
     reminders_enabled:
       name: Phone Reminders
       description: Send phone reminders for this medication when reminders are configured (optional - will keep existing if not provided).

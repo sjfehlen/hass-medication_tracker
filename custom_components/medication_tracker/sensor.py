@@ -129,6 +129,8 @@ class MedicationStatusSensor(CoordinatorEntity, SensorEntity):
             "times": medication.data.times,
             ATTR_MISSED_DOSES: medication.missed_doses,
         }
+        if medication.data.person:
+            attributes["person"] = medication.data.person
 
         if medication.last_taken:
             attributes[ATTR_LAST_TAKEN] = medication.last_taken.isoformat()

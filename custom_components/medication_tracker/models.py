@@ -52,6 +52,15 @@ class MedicationData:
     min_hours_between: float | None = None
     # Phone reminders for this medication (when reminders are configured)
     reminders_enabled: bool = True
+    # Person entity (person.x) this medication belongs to; None means shared
+    person: str | None = None
+    # Notify services (without "notify.") for this medication's dose reminders;
+    # empty means the phones chosen under Configure
+    reminder_targets: list[str] = field(default_factory=list)
+    # Low-stock alerts for this medication; None follows the Configure default
+    low_supply_alerts: bool | None = None
+    # Notify services for this medication's low-stock alerts; empty means default
+    low_supply_targets: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -77,6 +86,10 @@ class MedicationData:
             "max_doses_per_day": self.max_doses_per_day,
             "min_hours_between": self.min_hours_between,
             "reminders_enabled": self.reminders_enabled,
+            "person": self.person,
+            "reminder_targets": self.reminder_targets,
+            "low_supply_alerts": self.low_supply_alerts,
+            "low_supply_targets": self.low_supply_targets,
         }
 
     @classmethod
@@ -131,6 +144,10 @@ class MedicationData:
             max_doses_per_day=data.get("max_doses_per_day"),
             min_hours_between=data.get("min_hours_between"),
             reminders_enabled=data.get("reminders_enabled", True),
+            person=data.get("person") or None,
+            reminder_targets=list(data.get("reminder_targets") or []),
+            low_supply_alerts=data.get("low_supply_alerts"),
+            low_supply_targets=list(data.get("low_supply_targets") or []),
         )
 
 

@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, FREQUENCY_AS_NEEDED
 from .coordinator import MedicationCoordinator
 from .models import MedicationEntry
+from .reminders import available_targets
 from .schedule import (
     adherence_stats,
     prn_people,
@@ -86,6 +87,10 @@ def medication_payload(
         "end_date": _local_date(data.end_date),
         "notes": data.notes,
         "reminders_enabled": data.reminders_enabled,
+        "person": data.person,
+        "reminder_targets": data.reminder_targets,
+        "low_supply_alerts": data.low_supply_alerts,
+        "low_supply_targets": data.low_supply_targets,
         "max_doses_per_day": data.max_doses_per_day,
         "min_hours_between": data.min_hours_between,
         "status": medication.current_status,
@@ -180,6 +185,9 @@ def build_snapshot(hass: HomeAssistant, user_id: str | None = None) -> dict[str,
         "reminders": {
             "enabled": bool(reminders and reminders.enabled),
             "targets": list(reminders.targets) if reminders else [],
+            # Notify services a medication can pick for its own reminders/alerts
+            "available": available_targets(hass),
+            "low_supply_default": bool(reminders.notify_low_supply) if reminders else True,
             "config_entry_id": coordinator.config_entry.entry_id,
         },
         "medications": [medication_payload(m, now, person_ids) for m in medications],

@@ -1,3 +1,12 @@
+v1.7.0
+- FEATURE: Assign a medication to a person (or leave it shared) from the editor's new "For" field, or with the person field on add_medication / update_medication
+- FEATURE: Person filter in the panel (Everyone or one person), defaulting to the person linked to the logged-in user. Shared medications always show
+- FEATURE: An assigned medication shows its person's name when viewing everyone; an assigned as-needed medication is logged for its person without asking
+- The status sensor gains a person attribute for assigned medications
+- FEATURE: Each medication can pick its own phones for dose reminders, e.g. Kenzi's medications remind only Kenzi's phone. No phones picked uses the default phones from Configure
+- FEATURE: Low-stock alerts can be turned on or off per medication, with their own phones. The Configure option is now the default for medications that haven't chosen
+- Reminders now work for medications with their own phones even when no default phones are set
+
 v1.6.0
 - FEATURE: Log missed doses afterwards: tap any day in the Insights 30-day strip to mark its missed doses as taken or skipped at their scheduled time
 - FEATURE: Track who took an as-needed medication. The panel picks from your Home Assistant people (defaulting to whoever is logged in), and take_medication accepts an optional taken_by person
