@@ -160,9 +160,9 @@ async def test_taken_by_and_people_in_panel_feed(
 ) -> None:
     """As-needed doses record who took them; the panel gets people and per-person limits."""
     hass.states.async_set(
-        "person.sam", "home", {"friendly_name": "Sam", "user_id": hass_admin_user.id}
+        "person.jordan", "home", {"friendly_name": "Jordan", "user_id": hass_admin_user.id}
     )
-    hass.states.async_set("person.kenzi", "home", {"friendly_name": "Kenzi"})
+    hass.states.async_set("person.alex", "home", {"friendly_name": "Alex"})
     client = await hass_ws_client(hass)
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 9, 0, tzinfo=dt_util.get_default_time_zone())))
     await _setup(hass)
@@ -173,26 +173,26 @@ async def test_taken_by_and_people_in_panel_feed(
     await hass.services.async_call(
         DOMAIN,
         "take_medication",
-        {"medication_id": med_id, "taken_by": "person.kenzi"},
+        {"medication_id": med_id, "taken_by": "person.alex"},
         blocking=True,
     )
     await hass.async_block_till_done()
-    assert _coordinator(hass).get_medication(med_id).dose_history[-1].taken_by == "person.kenzi"
+    assert _coordinator(hass).get_medication(med_id).dose_history[-1].taken_by == "person.alex"
 
     await client.send_json({"id": 1, "type": f"{DOMAIN}/subscribe"})
     assert (await client.receive_json())["success"]
     snapshot = (await client.receive_json())["event"]
-    assert snapshot["me"] == "person.sam"
+    assert snapshot["me"] == "person.jordan"
     assert {p["entity_id"]: p["name"] for p in snapshot["people"]} == {
-        "person.sam": "Sam",
-        "person.kenzi": "Kenzi",
+        "person.jordan": "Jordan",
+        "person.alex": "Alex",
     }
     med = snapshot["medications"][0]
-    assert med["history"][0]["taken_by"] == "person.kenzi"
+    assert med["history"][0]["taken_by"] == "person.alex"
     people = {p["person"]: p for p in med["prn"]["people"]}
-    assert people["person.kenzi"]["can_take"] is False
-    assert people["person.kenzi"]["taken_24h"] == 1
-    assert people["person.sam"]["can_take"] is True
+    assert people["person.alex"]["can_take"] is False
+    assert people["person.alex"]["taken_24h"] == 1
+    assert people["person.jordan"]["can_take"] is True
 
 
 async def test_taken_by_must_be_a_person(hass: HomeAssistant) -> None:
@@ -240,13 +240,13 @@ async def test_assign_medication_to_person(hass: HomeAssistant, hass_ws_client) 
     """A medication can belong to one person; clearing it makes it shared again."""
     import voluptuous as vol
 
-    hass.states.async_set("person.kenzi", "home", {"friendly_name": "Kenzi"})
+    hass.states.async_set("person.alex", "home", {"friendly_name": "Alex"})
     client = await hass_ws_client(hass)
     await _setup(hass)
-    med_id = await _add(hass, name="Allergy", person="person.kenzi")
+    med_id = await _add(hass, name="Allergy", person="person.alex")
     shared_id = await _add(hass, name="Vitamin D")
     coordinator = _coordinator(hass)
-    assert coordinator.get_medication(med_id).data.person == "person.kenzi"
+    assert coordinator.get_medication(med_id).data.person == "person.alex"
     assert coordinator.get_medication(shared_id).data.person is None
 
     status = next(
@@ -254,19 +254,19 @@ async def test_assign_medication_to_person(hass: HomeAssistant, hass_ws_client) 
         for state in hass.states.async_all("sensor")
         if state.attributes.get("medication_id") == med_id
     )
-    assert status.attributes["person"] == "person.kenzi"
+    assert status.attributes["person"] == "person.alex"
 
     await client.send_json({"id": 1, "type": f"{DOMAIN}/subscribe"})
     assert (await client.receive_json())["success"]
     snapshot = (await client.receive_json())["event"]
     owners = {m["name"]: m["person"] for m in snapshot["medications"]}
-    assert owners == {"Allergy": "person.kenzi", "Vitamin D": None}
+    assert owners == {"Allergy": "person.alex", "Vitamin D": None}
 
     # Updating other fields keeps the owner
     await hass.services.async_call(
         DOMAIN, "update_medication", {"medication_id": med_id, "dosage": "5 mg"}, blocking=True
     )
-    assert coordinator.get_medication(med_id).data.person == "person.kenzi"
+    assert coordinator.get_medication(med_id).data.person == "person.alex"
 
     await hass.services.async_call(
         DOMAIN, "update_medication", {"medication_id": med_id, "person": ""}, blocking=True
@@ -286,49 +286,49 @@ async def test_reminder_phones_per_medication(hass: HomeAssistant, freezer) -> N
     """A medication with its own phones reminds only those; others use the defaults."""
     tz = dt_util.get_default_time_zone()
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 7, 0, tzinfo=tz)))
-    mine = async_mock_service(hass, "notify", "mobile_app_sam")
-    kenzi = async_mock_service(hass, "notify", "mobile_app_kenzi")
-    await _setup(hass, {"notify_targets": ["mobile_app_sam"]})
-    own_id = await _add(hass, name="Allergy", reminder_targets=["notify.mobile_app_kenzi"])
+    mine = async_mock_service(hass, "notify", "mobile_app_jordan")
+    alex = async_mock_service(hass, "notify", "mobile_app_alex")
+    await _setup(hass, {"notify_targets": ["mobile_app_jordan"]})
+    own_id = await _add(hass, name="Allergy", reminder_targets=["notify.mobile_app_alex"])
     await _add(hass, name="Vitamin D")
-    assert _coordinator(hass).get_medication(own_id).data.reminder_targets == ["mobile_app_kenzi"]
+    assert _coordinator(hass).get_medication(own_id).data.reminder_targets == ["mobile_app_alex"]
 
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 8, 1, tzinfo=tz)))
     await _coordinator(hass).async_refresh()
     await hass.async_block_till_done()
-    assert [c.data["title"] for c in kenzi] == ["💊 Time for Allergy"]
+    assert [c.data["title"] for c in alex] == ["💊 Time for Allergy"]
     assert [c.data["title"] for c in mine] == ["💊 Time for Vitamin D"]
 
     # Taking it clears the notification on the phone it went to
     await hass.services.async_call(DOMAIN, "take_medication", {"medication_id": own_id}, blocking=True)
     await hass.async_block_till_done()
-    assert kenzi[-1].data["message"] == "clear_notification"
+    assert alex[-1].data["message"] == "clear_notification"
     assert all(c.data.get("message") != "clear_notification" for c in mine)
 
 
 async def test_own_phones_work_without_defaults(hass: HomeAssistant, freezer) -> None:
     tz = dt_util.get_default_time_zone()
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 7, 0, tzinfo=tz)))
-    kenzi = async_mock_service(hass, "notify", "mobile_app_kenzi")
+    alex = async_mock_service(hass, "notify", "mobile_app_alex")
     await _setup(hass)
-    await _add(hass, name="Allergy", reminder_targets=["mobile_app_kenzi"])
+    await _add(hass, name="Allergy", reminder_targets=["mobile_app_alex"])
     await _add(hass, name="Vitamin D")
     assert _coordinator(hass).reminders.enabled
 
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 8, 1, tzinfo=tz)))
     await _coordinator(hass).async_refresh()
     await hass.async_block_till_done()
-    assert [c.data["title"] for c in kenzi] == ["💊 Time for Allergy"]
+    assert [c.data["title"] for c in alex] == ["💊 Time for Allergy"]
 
 
 async def test_low_stock_alerts_per_medication(hass: HomeAssistant, freezer) -> None:
     """Low-stock alerts follow each medication's own switch and phones."""
     tz = dt_util.get_default_time_zone()
     freezer.move_to(dt_util.as_utc(datetime(2026, 3, 3, 9, 0, tzinfo=tz)))
-    mine = async_mock_service(hass, "notify", "mobile_app_sam")
-    kenzi = async_mock_service(hass, "notify", "mobile_app_kenzi")
+    mine = async_mock_service(hass, "notify", "mobile_app_jordan")
+    alex = async_mock_service(hass, "notify", "mobile_app_alex")
     # Alerts off by default: only medications that turn them on alert
-    await _setup(hass, {"notify_targets": ["mobile_app_sam"], "notify_low_supply": False})
+    await _setup(hass, {"notify_targets": ["mobile_app_jordan"], "notify_low_supply": False})
     supply = {
         "supply_tracking_enabled": True,
         "current_supply": 8,
@@ -336,7 +336,7 @@ async def test_low_stock_alerts_per_medication(hass: HomeAssistant, freezer) -> 
         "refill_reminder_threshold": 7,
     }
     on_id = await _add(
-        hass, name="Allergy", low_supply_alerts=True, low_supply_targets=["mobile_app_kenzi"], **supply
+        hass, name="Allergy", low_supply_alerts=True, low_supply_targets=["mobile_app_alex"], **supply
     )
     default_id = await _add(hass, name="Vitamin D", **supply)
     off_id = await _add(hass, name="Iron", low_supply_alerts=False, **supply)
@@ -347,7 +347,7 @@ async def test_low_stock_alerts_per_medication(hass: HomeAssistant, freezer) -> 
     coordinator = _coordinator(hass)
     assert all(coordinator.get_medication(m).is_low_supply for m in (on_id, default_id, off_id))
 
-    assert [c.data["title"] for c in kenzi] == ["💊 Refill Allergy"]
+    assert [c.data["title"] for c in alex] == ["💊 Refill Allergy"]
     assert not [c for c in mine if c.data.get("title", "").startswith("💊 Refill")]
 
     # Turning a medication's alerts off later sticks; leaving fields out keeps them
@@ -355,4 +355,4 @@ async def test_low_stock_alerts_per_medication(hass: HomeAssistant, freezer) -> 
         DOMAIN, "update_medication", {"medication_id": on_id, "dosage": "2 mg"}, blocking=True
     )
     data = coordinator.get_medication(on_id).data
-    assert data.low_supply_alerts is True and data.low_supply_targets == ["mobile_app_kenzi"]
+    assert data.low_supply_alerts is True and data.low_supply_targets == ["mobile_app_alex"]

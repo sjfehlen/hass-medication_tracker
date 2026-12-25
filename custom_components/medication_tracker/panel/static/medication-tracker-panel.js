@@ -44,6 +44,32 @@ const STATUS_LABELS = {
 };
 
 const FILTER_KEY = "medication_tracker.person_filter";
+const TAB_KEY = "medication_tracker.last_tab";
+const ACTIVE_KEY = "medication_tracker.last_active";
+// After this long without a tap, key or scroll the panel goes back to Today
+const IDLE_MS = 5 * 60 * 1000;
+const HOME_TAB = "today";
+const TABS = [
+  ["today", "Today", "mdi:calendar-today"],
+  ["medications", "Medications", "mdi:pill-multiple"],
+  ["insights", "Insights", "mdi:chart-box-outline"],
+];
+const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart", "scroll", "input"];
+
+const stored = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch (_err) {
+    return null;
+  }
+};
+const store = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_err) {
+    // Private mode or storage disabled: lasts until reload
+  }
+};
 
 const EMPTY_FORM = () => ({
   name: "",
@@ -78,7 +104,7 @@ class MedicationTrackerPanel extends LitElement {
       _data: { state: true },
       _error: { state: true },
       _tab: { state: true },
-      _dialog: { state: true },
+      _stack: { state: true },
       _form: { state: true },
       _formErrors: { state: true },
       _toast: { state: true },
@@ -92,8 +118,16 @@ class MedicationTrackerPanel extends LitElement {
     super();
     this._data = null;
     this._error = "";
-    this._tab = "today";
-    this._dialog = null;
+    this._tab = HOME_TAB;
+    // Open dialogs, top last. Each one is also a browser history step
+    this._stack = [];
+    this._entered = false;
+    this._lastActive = Number(stored(ACTIVE_KEY)) || Date.now();
+    this._saved = 0;
+    this._onActivity = () => this._touch();
+    this._onPopState = () => this._popState();
+    this._onLocationChanged = () => this._locationChanged();
+    this._onVisibility = () => this._visibilityChanged();
     this._form = EMPTY_FORM();
     this._formErrors = {};
     this._toast = null;
@@ -116,13 +150,26 @@ class MedicationTrackerPanel extends LitElement {
     this._subscribe();
     // Re-render every minute so "due"/"overdue" labels and times stay fresh
     this._clock = setInterval(() => this.requestUpdate(), 60000);
+    this._path = window.location.pathname.split("/")[1];
+    window.addEventListener("popstate", this._onPopState);
+    window.addEventListener("location-changed", this._onLocationChanged);
+    document.addEventListener("visibilitychange", this._onVisibility);
+    for (const type of ACTIVITY_EVENTS) window.addEventListener(type, this._onActivity, { capture: true, passive: true });
+    this._idleTimer = setInterval(() => this._idle && this._returnHome(), 15000);
+    this._resume();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     this._unsubscribe();
     clearInterval(this._clock);
+    clearInterval(this._idleTimer);
     clearTimeout(this._toastTimer);
+    window.removeEventListener("popstate", this._onPopState);
+    window.removeEventListener("location-changed", this._onLocationChanged);
+    document.removeEventListener("visibilitychange", this._onVisibility);
+    for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, this._onActivity, { capture: true });
+    store(ACTIVE_KEY, String(this._lastActive));
   }
 
   updated(changed) {
@@ -157,6 +204,155 @@ class MedicationTrackerPanel extends LitElement {
       this._unsub = null;
       Promise.resolve(unsub()).catch(() => {});
     }
+  }
+
+  // -------------------------------------------------------------- navigation
+  // Tabs and dialogs are history steps that keep the URL, so the browser or
+  // Android back gesture moves inside the panel. Each entry records its tab,
+  // the number of open dialogs and how many panel entries lie beneath it.
+
+  get _dialog() {
+    return this._stack[this._stack.length - 1] || null;
+  }
+
+  get _isHome() {
+    return this._tab === HOME_TAB && !this._stack.length;
+  }
+
+  get _idle() {
+    return Date.now() - this._lastActive > IDLE_MS;
+  }
+
+  get _depth() {
+    return window.history.state?.mt?.depth || 0;
+  }
+
+  _touch() {
+    this._lastActive = Date.now();
+    if (this._lastActive - this._saved > 5000) {
+      this._saved = this._lastActive;
+      store(ACTIVE_KEY, String(this._lastActive));
+    }
+  }
+
+  _stamp(push) {
+    const mt = { tab: this._tab, dialogs: this._stack.length, depth: this._depth + (push ? 1 : 0) };
+    window.history[push ? "pushState" : "replaceState"]({ ...window.history.state, mt }, "");
+    store(TAB_KEY, this._tab);
+  }
+
+  // Panel (re)opened: keep the last view, unless it has been left idle
+  _resume() {
+    const entry = window.history.state?.mt;
+    if (this._idle) {
+      // Also unwinds a history entry left over from before the break
+      if (!this._dirty) this._goHome();
+    } else if (entry) {
+      this._popState();
+    } else {
+      const last = this._entered ? this._tab : stored(TAB_KEY);
+      const tab = TABS.some(([id]) => id === last) ? last : HOME_TAB;
+      // Put Today underneath, so back from a restored view lands there
+      this._stack = [];
+      this._tab = HOME_TAB;
+      this._stamp(false);
+      if (tab !== HOME_TAB) {
+        this._tab = tab;
+        this._stamp(true);
+      }
+    }
+    this._entered = true;
+    this._touch();
+  }
+
+  _popState() {
+    const entry = window.history.state?.mt;
+    // Ignore history changes that leave the panel
+    if (!entry || window.location.pathname.split("/")[1] !== this._path) return;
+    this._tab = entry.tab;
+    if (entry.dialogs < this._stack.length) this._stack = this._stack.slice(0, entry.dialogs);
+    // "Forward" onto a closed dialog: there is nothing to reopen
+    else if (entry.dialogs > this._stack.length) this._stamp(false);
+    store(TAB_KEY, this._tab);
+  }
+
+  // Home Assistant navigated to the panel again (sidebar tapped while open)
+  _locationChanged() {
+    if (window.location.pathname.split("/")[1] !== this._path || window.history.state?.mt) return;
+    if (!this._dirty) {
+      this._stack = [];
+      this._tab = HOME_TAB;
+    }
+    this._stamp(false);
+  }
+
+  _visibilityChanged() {
+    if (document.hidden) {
+      store(ACTIVE_KEY, String(this._lastActive));
+      return;
+    }
+    if (this._idle) this._returnHome();
+    this._touch();
+  }
+
+  _setTab(tab) {
+    if (tab === this._tab) return;
+    if (tab === HOME_TAB) return this._goHome();
+    this._tab = tab;
+    this._stamp(true);
+    this.scrollIntoView();
+  }
+
+  _goHome() {
+    const depth = this._depth;
+    this._stack = [];
+    this._tab = HOME_TAB;
+    store(TAB_KEY, HOME_TAB);
+    if (depth) window.history.go(-depth);
+    else this._stamp(false);
+    this.scrollIntoView();
+  }
+
+  // Idle return: never throws away something the user has typed
+  _returnHome() {
+    if (this._isHome || this._dirty) return;
+    this._goHome();
+  }
+
+  // Header back arrow: one level up, never out of the panel
+  _back() {
+    if (this._depth) window.history.back();
+    else this._goHome();
+  }
+
+  _openDialog(dialog) {
+    const opened = { ...dialog };
+    if (this._formValues(opened)) opened.pristine = this._formValues(opened);
+    this._stack = [...this._stack, opened];
+    this._stamp(true);
+  }
+
+  _patchDialog(changes) {
+    this._stack = [...this._stack.slice(0, -1), { ...this._dialog, ...changes }];
+  }
+
+  _popDialogs(count = 1) {
+    const n = Math.min(count, this._stack.length);
+    if (!n) return;
+    this._stack = this._stack.slice(0, -n);
+    window.history.go(-n);
+  }
+
+  // What the user can type or pick in a dialog, to spot unsaved changes
+  _formValues(dialog) {
+    if (dialog.type === "editor") return JSON.stringify(this._form);
+    if (dialog.type === "refill") return JSON.stringify([dialog.mode, String(dialog.amount)]);
+    if (dialog.type === "history") return JSON.stringify([dialog.when, dialog.taken, dialog.person]);
+    return "";
+  }
+
+  get _dirty() {
+    return this._stack.some((d) => d.pristine && d.pristine !== this._formValues(d));
   }
 
   // ----------------------------------------------------------------- helpers
@@ -445,12 +641,12 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   _confirm(options) {
-    this._dialog = { type: "confirm", ...options };
+    this._openDialog({ type: "confirm", ...options });
   }
 
   async _runConfirm() {
     const dialog = this._dialog;
-    this._dialog = null;
+    this._popDialogs(dialog.closes || 1);
     await dialog.run();
   }
 
@@ -484,31 +680,26 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   _renderHeader() {
-    const tabs = [
-      ["today", "Today", "mdi:calendar-today"],
-      ["medications", "Medications", "mdi:pill-multiple"],
-      ["insights", "Insights", "mdi:chart-box-outline"],
-    ];
     return html`
       <header>
         <div class="toolbar">
-          ${this.narrow
-            ? html`<button class="icon-btn" title="Menu" @click=${this._toggleMenu}>
-                <ha-icon icon="mdi:menu"></ha-icon>
-              </button>`
-            : nothing}
+          ${this._tab === HOME_TAB
+            ? html`<ha-menu-button .hass=${this.hass} .narrow=${this.narrow}></ha-menu-button>`
+            : html`<button class="icon-btn back" title="Back" aria-label="Back" @click=${() => this._back()}>
+                <ha-icon icon="mdi:arrow-left"></ha-icon>
+              </button>`}
           <div class="title">Medications</div>
-          <button class="btn primary" @click=${() => this._openEditor()}>
+          <button class="btn primary add" @click=${() => this._openEditor()}>
             <ha-icon icon="mdi:plus"></ha-icon><span>Add</span>
           </button>
         </div>
         <nav class="tabs" role="tablist">
-          ${tabs.map(
+          ${TABS.map(
             ([id, label, icon]) => html`<button
               role="tab"
               aria-selected=${this._tab === id}
               class=${this._tab === id ? "active" : ""}
-              @click=${() => (this._tab = id)}
+              @click=${() => this._setTab(id)}
             >
               <ha-icon icon=${icon}></ha-icon><span>${label}</span>
             </button>`
@@ -516,10 +707,6 @@ class MedicationTrackerPanel extends LitElement {
         </nav>
       </header>
     `;
-  }
-
-  _toggleMenu() {
-    this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
   }
 
   _renderNotLoaded() {
@@ -955,7 +1142,7 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   _closeDialog() {
-    if (!this._busy) this._dialog = null;
+    if (!this._busy) this._popDialogs();
   }
 
   _dialogHeader(title) {
@@ -1012,7 +1199,7 @@ class MedicationTrackerPanel extends LitElement {
       };
     }
     this._formErrors = {};
-    this._dialog = { type: "editor", id: med?.id || null };
+    this._openDialog({ type: "editor", id: med?.id || null });
   }
 
   _set(field, value) {
@@ -1066,7 +1253,8 @@ class MedicationTrackerPanel extends LitElement {
   async _saveEditor() {
     if (!this._validate()) return;
     const f = this._form;
-    const editing = this._dialog.id;
+    const dialog = this._dialog;
+    const editing = dialog.id;
     const scheduled = f.frequency !== "as_needed";
     const times = scheduled ? [...f.times].sort() : [];
     const payload = {
@@ -1100,7 +1288,8 @@ class MedicationTrackerPanel extends LitElement {
     const ok = await this._call(editing ? "update_medication" : "add_medication", payload, {
       message: editing ? `${payload.name} updated` : `${payload.name} added`,
     });
-    if (ok) this._dialog = null;
+    // It may already be closed (back was pressed while saving)
+    if (ok && this._dialog === dialog) this._popDialogs();
   }
 
   _field(label, field, options = {}) {
@@ -1147,7 +1336,7 @@ class MedicationTrackerPanel extends LitElement {
     </div>`;
   }
 
-  // "mobile_app_kenzis_pixel" -> "Kenzis pixel"
+  // "mobile_app_alexs_pixel" -> "Alexs pixel"
   _phoneName(target) {
     const name = target.replace(/^notify\./, "").replace(/^mobile_app_/, "").replace(/_/g, " ");
     return name.charAt(0).toUpperCase() + name.slice(1);
@@ -1316,6 +1505,7 @@ class MedicationTrackerPanel extends LitElement {
       text: "This removes the medication, its entities and its dose history. It can't be undone.",
       action: "Delete",
       danger: true,
+      closes: 2, // the confirmation and the editor under it
       run: () => this._call("remove_medication", { medication_id: id }, { message: `${med?.name || "Medication"} deleted` }),
     });
   }
@@ -1326,13 +1516,13 @@ class MedicationTrackerPanel extends LitElement {
     const now = new Date();
     now.setSeconds(0, 0);
     const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    this._dialog = {
+    this._openDialog({
       type: "history",
       id: med.id,
       when: local,
       taken: true,
       person: med.frequency === "as_needed" ? this._selectedPerson(med) : null,
-    };
+    });
   }
 
   async _logPast() {
@@ -1342,9 +1532,11 @@ class MedicationTrackerPanel extends LitElement {
     const data = { medication_id: med.id, datetime: new Date(d.when).toISOString() };
     if (d.taken && d.person) data.taken_by = d.person;
     const who = d.taken && d.person ? ` (${this._personName(d.person)})` : "";
-    await this._call(d.taken ? "take_medication" : "skip_medication", data, {
+    const ok = await this._call(d.taken ? "take_medication" : "skip_medication", data, {
       message: `Logged ${d.taken ? "dose" : "skip"} for ${this._dateTime(new Date(d.when))}${who}`,
     });
+    // Saved, so there's nothing unsaved left in this form
+    if (ok && this._dialog?.type === "history") this._patchDialog({ pristine: this._formValues(this._dialog) });
   }
 
   _renderHistory() {
@@ -1362,10 +1554,10 @@ class MedicationTrackerPanel extends LitElement {
         <div class="log-past">
           <div class="section-label">Log a past dose</div>
           <div class="log-row">
-            <input type="datetime-local" .value=${d.when} @input=${(e) => (this._dialog = { ...d, when: e.target.value })} />
+            <input type="datetime-local" .value=${d.when} @input=${(e) => this._patchDialog({ when: e.target.value })} />
             <div class="segmented small">
-              <button class=${d.taken ? "selected" : ""} @click=${() => (this._dialog = { ...d, taken: true })}>Taken</button>
-              <button class=${!d.taken ? "selected" : ""} @click=${() => (this._dialog = { ...d, taken: false })}>Skipped</button>
+              <button class=${d.taken ? "selected" : ""} @click=${() => this._patchDialog({ taken: true })}>Taken</button>
+              <button class=${!d.taken ? "selected" : ""} @click=${() => this._patchDialog({ taken: false })}>Skipped</button>
             </div>
             <button class="btn primary" ?disabled=${this._busy || !d.when} @click=${() => this._logPast()}>Log</button>
           </div>
@@ -1374,7 +1566,7 @@ class MedicationTrackerPanel extends LitElement {
                 <span class="muted">Taken by</span>
                 <div class="segmented small people">
                   ${this._people.map(
-                    (p) => html`<button class=${d.person === p.entity_id ? "selected" : ""} @click=${() => (this._dialog = { ...d, person: p.entity_id })}>${p.name}</button>`
+                    (p) => html`<button class=${d.person === p.entity_id ? "selected" : ""} @click=${() => this._patchDialog({ person: p.entity_id })}>${p.name}</button>`
                   )}
                 </div>
               </div>`
@@ -1403,7 +1595,7 @@ class MedicationTrackerPanel extends LitElement {
   // Day (from the 30-day grid) ------------------------------------------------
 
   _openDay(med, date) {
-    this._dialog = { type: "day", id: med.id, date };
+    this._openDialog({ type: "day", id: med.id, date });
   }
 
   _renderDay() {
@@ -1445,23 +1637,19 @@ class MedicationTrackerPanel extends LitElement {
   }
 
   _confirmDeleteRecord(med, rec) {
-    const back = { ...this._dialog };
     this._confirm({
       title: "Delete this record?",
       text: `${rec.taken ? "Taken" : "Skipped"} · ${this._dateTime(rec.timestamp)}.${rec.taken && med.supply?.enabled ? " The dose goes back into your supply." : ""}`,
       action: "Delete",
       danger: true,
-      run: async () => {
-        await this._call("delete_dose", { medication_id: med.id, timestamp: rec.timestamp }, { message: "Record deleted" });
-        this._dialog = back;
-      },
+      run: () => this._call("delete_dose", { medication_id: med.id, timestamp: rec.timestamp }, { message: "Record deleted" }),
     });
   }
 
   // Refill -------------------------------------------------------------------
 
   _openRefill(med) {
-    this._dialog = { type: "refill", id: med.id, mode: "add", amount: 30 };
+    this._openDialog({ type: "refill", id: med.id, mode: "add", amount: 30 });
   }
 
   async _saveRefill() {
@@ -1473,7 +1661,7 @@ class MedicationTrackerPanel extends LitElement {
       d.mode === "add"
         ? await this._call("refill_medication", { medication_id: med.id, refill_amount: amount }, { message: `Added ${this._num(amount)} to ${med.name}` })
         : await this._call("update_supply", { medication_id: med.id, current_supply: amount }, { message: `${med.name} supply set to ${this._num(amount)}` });
-    if (ok) this._dialog = null;
+    if (ok && this._dialog === d) this._popDialogs();
   }
 
   _renderRefill() {
@@ -1484,12 +1672,12 @@ class MedicationTrackerPanel extends LitElement {
     return html`${this._dialogHeader(`Supply · ${med.name}`)}
       <div class="dialog-body form">
         <div class="segmented">
-          <button class=${d.mode === "add" ? "selected" : ""} @click=${() => (this._dialog = { ...d, mode: "add", amount: 30 })}>Add a refill</button>
-          <button class=${d.mode === "set" ? "selected" : ""} @click=${() => (this._dialog = { ...d, mode: "set", amount: med.supply.current ?? 0 })}>Set count</button>
+          <button class=${d.mode === "add" ? "selected" : ""} @click=${() => this._patchDialog({ mode: "add", amount: 30 })}>Add a refill</button>
+          <button class=${d.mode === "set" ? "selected" : ""} @click=${() => this._patchDialog({ mode: "set", amount: med.supply.current ?? 0 })}>Set count</button>
         </div>
         <label class="field">
           <span class="label">${d.mode === "add" ? "Units added" : "Units on hand"}</span>
-          <input type="number" min="0" step="0.5" .value=${String(d.amount)} @input=${(e) => (this._dialog = { ...d, amount: e.target.value })} />
+          <input type="number" min="0" step="0.5" .value=${String(d.amount)} @input=${(e) => this._patchDialog({ amount: e.target.value })} />
           <span class="hint">You'll have ${this._num(preview)} after this (now ${this._num(med.supply.current)}).</span>
         </label>
       </div>
@@ -1741,19 +1929,19 @@ class MedicationTrackerPanel extends LitElement {
       }
       .chip.taken {
         background: color-mix(in srgb, var(--mt-taken) 16%, transparent);
-        color: var(--mt-taken);
+        color: color-mix(in srgb, var(--mt-taken) 65%, var(--primary-text-color));
       }
       .chip.due {
         background: color-mix(in srgb, var(--mt-due) 16%, transparent);
-        color: var(--mt-due);
+        color: color-mix(in srgb, var(--mt-due) 65%, var(--primary-text-color));
       }
       .chip.overdue {
         background: color-mix(in srgb, var(--mt-overdue) 20%, transparent);
-        color: color-mix(in srgb, var(--mt-overdue) 80%, var(--primary-text-color));
+        color: color-mix(in srgb, var(--mt-overdue) 55%, var(--primary-text-color));
       }
       .chip.missed {
         background: color-mix(in srgb, var(--mt-missed) 14%, transparent);
-        color: var(--mt-missed);
+        color: color-mix(in srgb, var(--mt-missed) 65%, var(--primary-text-color));
       }
 
       /* Summary */
@@ -1827,7 +2015,7 @@ class MedicationTrackerPanel extends LitElement {
         --mdc-icon-size: 16px;
       }
       .reminder-chip.on {
-        color: var(--mt-taken);
+        color: color-mix(in srgb, var(--mt-taken) 75%, var(--primary-text-color));
       }
       .reminder-chip:not(.on) {
         color: var(--primary-color);
@@ -1934,7 +2122,7 @@ class MedicationTrackerPanel extends LitElement {
         font-style: italic;
       }
       .dose-notes.warn {
-        color: color-mix(in srgb, var(--mt-overdue) 80%, var(--primary-text-color));
+        color: color-mix(in srgb, var(--mt-overdue) 60%, var(--primary-text-color));
         font-style: normal;
       }
       .dose-actions {
@@ -1959,11 +2147,18 @@ class MedicationTrackerPanel extends LitElement {
       .narrow .dose-actions {
         grid-area: actions;
       }
+      /* As-needed has no time to show, so the name sits beside the button */
+      .narrow .dose.prn {
+        grid-template-areas: "body actions";
+      }
+      .narrow .dose.prn .dose-time {
+        display: none;
+      }
 
       /* Medication cards */
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
         gap: 12px;
       }
       .med {
@@ -2549,9 +2744,11 @@ class MedicationTrackerPanel extends LitElement {
 
       .toast {
         position: fixed;
-        left: 50%;
-        bottom: 24px;
-        transform: translateX(-50%);
+        left: 16px;
+        right: 16px;
+        width: fit-content;
+        margin: 0 auto;
+        bottom: calc(24px + env(safe-area-inset-bottom));
         z-index: 20;
         display: flex;
         align-items: center;
@@ -2568,7 +2765,7 @@ class MedicationTrackerPanel extends LitElement {
       @keyframes rise {
         from {
           opacity: 0;
-          transform: translate(-50%, 12px);
+          transform: translateY(12px);
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -2576,6 +2773,88 @@ class MedicationTrackerPanel extends LitElement {
         .ring .value {
           animation: none;
           transition: none;
+        }
+      }
+
+      /* Phones: tabs move to the bottom, with larger touch targets */
+      @media (max-width: 700px) {
+        .tabs {
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          gap: 0;
+          padding: 0 0 env(safe-area-inset-bottom);
+          background: var(--app-header-background-color, var(--primary-color));
+          box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.2);
+        }
+        .tabs button {
+          box-sizing: border-box;
+          flex: 1 1 0;
+          min-width: 0;
+          min-height: 56px;
+          flex-direction: column;
+          justify-content: center;
+          gap: 2px;
+          padding: 6px 2px;
+          font-size: 12px;
+          border-bottom: 0;
+          border-top: 3px solid transparent;
+        }
+        .tabs button.active {
+          border-top-color: currentColor;
+        }
+        main,
+        .narrow main {
+          padding-bottom: calc(88px + env(safe-area-inset-bottom));
+        }
+        .toast {
+          bottom: calc(68px + env(safe-area-inset-bottom));
+        }
+        .btn,
+        .segmented button,
+        .segmented.small button {
+          min-height: 40px;
+        }
+        .segmented button {
+          box-sizing: border-box;
+          display: inline-flex;
+          align-items: center;
+        }
+        .icon-btn.small {
+          width: 40px;
+          height: 40px;
+        }
+        .reminder-chip {
+          min-height: 32px;
+          margin-top: 4px;
+        }
+        /* 30 days in two rows of 15, big enough to tap */
+        .strip {
+          grid-template-columns: repeat(15, 1fr);
+        }
+        .dialog-foot {
+          padding-bottom: calc(16px + env(safe-area-inset-bottom));
+        }
+        .people-row {
+          grid-template-columns: 1fr repeat(3, max-content);
+        }
+        .people-row > .muted {
+          grid-column: 1 / -1;
+        }
+        .day-row {
+          grid-template-columns: max-content 1fr auto;
+        }
+        .day-detail {
+          grid-row: 2;
+          grid-column: 1 / -1;
+        }
+        .day-detail:empty {
+          display: none;
+        }
+        .day-actions {
+          grid-column: 3;
+          grid-row: 1;
         }
       }
     `;

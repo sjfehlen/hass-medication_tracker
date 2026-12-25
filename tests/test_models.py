@@ -563,8 +563,8 @@ class TestMedicationDataSerialization:
     def test_dose_record_taken_by(self) -> None:
         """Who took a dose survives a save and reload; old records have no one."""
         timestamp = dt_util.as_local(datetime(2025, 8, 7, 9, 15))
-        record = DoseRecord(timestamp=timestamp, taken=True, taken_by="person.sam")
-        assert DoseRecord.from_dict(record.to_dict()).taken_by == "person.sam"
+        record = DoseRecord(timestamp=timestamp, taken=True, taken_by="person.jordan")
+        assert DoseRecord.from_dict(record.to_dict()).taken_by == "person.jordan"
         legacy = {"timestamp": timestamp.isoformat(), "taken": True}
         assert DoseRecord.from_dict(legacy).taken_by is None
 
@@ -574,13 +574,13 @@ class TestMedicationDataSerialization:
             "med", MedicationData(name="Cold", dosage="1", frequency="as_needed")
         )
         when = dt_util.as_local(datetime(2025, 8, 7, 9, 15))
-        med.record_dose_taken(when, taken_by="person.kenzi")
-        assert med.dose_history[-1].taken_by == "person.kenzi"
+        med.record_dose_taken(when, taken_by="person.alex")
+        assert med.dose_history[-1].taken_by == "person.alex"
 
     def test_medication_person_round_trip(self) -> None:
         """The person a medication belongs to survives a save and reload."""
-        data = MedicationData(name="Allergy", dosage="1", frequency="daily", person="person.kenzi")
-        assert MedicationData.from_dict(data.to_dict()).person == "person.kenzi"
+        data = MedicationData(name="Allergy", dosage="1", frequency="daily", person="person.alex")
+        assert MedicationData.from_dict(data.to_dict()).person == "person.alex"
         legacy = {"name": "Old", "dosage": "1", "frequency": "daily"}
         assert MedicationData.from_dict(legacy).person is None
 
@@ -590,14 +590,14 @@ class TestMedicationDataSerialization:
             name="Allergy",
             dosage="1",
             frequency="daily",
-            reminder_targets=["mobile_app_kenzi"],
+            reminder_targets=["mobile_app_alex"],
             low_supply_alerts=False,
-            low_supply_targets=["mobile_app_sam"],
+            low_supply_targets=["mobile_app_jordan"],
         )
         restored = MedicationData.from_dict(data.to_dict())
-        assert restored.reminder_targets == ["mobile_app_kenzi"]
+        assert restored.reminder_targets == ["mobile_app_alex"]
         assert restored.low_supply_alerts is False
-        assert restored.low_supply_targets == ["mobile_app_sam"]
+        assert restored.low_supply_targets == ["mobile_app_jordan"]
         legacy = MedicationData.from_dict({"name": "Old", "dosage": "1", "frequency": "daily"})
         assert legacy.reminder_targets == [] and legacy.low_supply_targets == []
         assert legacy.low_supply_alerts is None

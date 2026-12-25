@@ -133,7 +133,7 @@ add_medication:
           domain: person
     reminder_targets:
       name: Reminder phones
-      description: Notify services for this medication's dose reminders, e.g. mobile_app_kenzis_phone. Empty uses the default phones.
+      description: Notify services for this medication's dose reminders, e.g. mobile_app_alexs_phone. Empty uses the default phones.
       required: false
       selector:
         text:
@@ -318,7 +318,7 @@ update_medication:
           domain: person
     reminder_targets:
       name: Reminder phones
-      description: Notify services for this medication's dose reminders, e.g. mobile_app_kenzis_phone. Empty uses the default phones.
+      description: Notify services for this medication's dose reminders, e.g. mobile_app_alexs_phone. Empty uses the default phones.
       required: false
       selector:
         text:

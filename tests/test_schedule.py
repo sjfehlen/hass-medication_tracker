@@ -265,61 +265,61 @@ class TestAsNeededLimits:
 class TestPerPersonLimits:
     """As-needed limits apply to each person separately."""
 
-    SAM = "person.sam"
-    KENZI = "person.kenzi"
+    JORDAN = "person.jordan"
+    ALEX = "person.alex"
 
     def test_one_persons_doses_do_not_block_another(self) -> None:
         med = make(FREQUENCY_AS_NEEDED, [], max_doses_per_day=2, min_hours_between=4)
         now = at(2026, 3, 3, 12)
-        add(med, now - timedelta(hours=6), by=self.SAM)
-        add(med, now - timedelta(hours=1), by=self.SAM)
-        sam = prn_status(med, now, self.SAM)
-        assert sam["taken_24h"] == 2
-        assert sam["can_take"] is False
-        assert sam["next_allowed"] == now + timedelta(hours=18)
-        kenzi = prn_status(med, now, self.KENZI)
-        assert kenzi["taken_24h"] == 0
-        assert kenzi["remaining"] == 2
-        assert kenzi["can_take"] is True
+        add(med, now - timedelta(hours=6), by=self.JORDAN)
+        add(med, now - timedelta(hours=1), by=self.JORDAN)
+        jordan = prn_status(med, now, self.JORDAN)
+        assert jordan["taken_24h"] == 2
+        assert jordan["can_take"] is False
+        assert jordan["next_allowed"] == now + timedelta(hours=18)
+        alex = prn_status(med, now, self.ALEX)
+        assert alex["taken_24h"] == 0
+        assert alex["remaining"] == 2
+        assert alex["can_take"] is True
 
     def test_unattributed_doses_count_for_everyone(self) -> None:
         """A dose with no person (button, old records) could be anyone's: stay safe."""
         med = make(FREQUENCY_AS_NEEDED, [], min_hours_between=4)
         now = at(2026, 3, 3, 12)
         add(med, now - timedelta(hours=1))
-        assert prn_status(med, now, self.KENZI)["next_allowed"] == now + timedelta(hours=3)
+        assert prn_status(med, now, self.ALEX)["next_allowed"] == now + timedelta(hours=3)
 
     def test_without_person_counts_everything(self) -> None:
         med = make(FREQUENCY_AS_NEEDED, [], max_doses_per_day=2)
         now = at(2026, 3, 3, 12)
-        add(med, now - timedelta(hours=2), by=self.SAM)
-        add(med, now - timedelta(hours=1), by=self.KENZI)
+        add(med, now - timedelta(hours=2), by=self.JORDAN)
+        add(med, now - timedelta(hours=1), by=self.ALEX)
         assert prn_status(med, now)["taken_24h"] == 2
 
     def test_people_summary(self) -> None:
         med = make(FREQUENCY_AS_NEEDED, [], min_hours_between=4)
         now = at(2026, 3, 20, 12)
-        add(med, now - timedelta(days=20), by=self.SAM)
-        add(med, now - timedelta(days=3), by=self.SAM)
-        add(med, now - timedelta(hours=2), by=self.SAM)
-        add(med, now - timedelta(hours=1), by=self.SAM, taken=False)
+        add(med, now - timedelta(days=20), by=self.JORDAN)
+        add(med, now - timedelta(days=3), by=self.JORDAN)
+        add(med, now - timedelta(hours=2), by=self.JORDAN)
+        add(med, now - timedelta(hours=1), by=self.JORDAN, taken=False)
         add(med, now - timedelta(days=40), by="person.guest")
-        people = prn_people(med, now, [self.KENZI, self.SAM])
-        assert [p["person"] for p in people] == [self.KENZI, self.SAM]
-        kenzi, sam = people
-        assert (kenzi["taken_24h"], kenzi["taken_7d"], kenzi["taken_30d"]) == (0, 0, 0)
-        assert kenzi["last_taken"] is None
-        assert kenzi["can_take"] is True
-        assert (sam["taken_24h"], sam["taken_7d"], sam["taken_30d"]) == (1, 2, 3)
-        assert sam["last_taken"] == now - timedelta(hours=2)
-        assert sam["can_take"] is False
+        people = prn_people(med, now, [self.ALEX, self.JORDAN])
+        assert [p["person"] for p in people] == [self.ALEX, self.JORDAN]
+        alex, jordan = people
+        assert (alex["taken_24h"], alex["taken_7d"], alex["taken_30d"]) == (0, 0, 0)
+        assert alex["last_taken"] is None
+        assert alex["can_take"] is True
+        assert (jordan["taken_24h"], jordan["taken_7d"], jordan["taken_30d"]) == (1, 2, 3)
+        assert jordan["last_taken"] == now - timedelta(hours=2)
+        assert jordan["can_take"] is False
 
     def test_people_summary_includes_people_only_in_history(self) -> None:
         med = make(FREQUENCY_AS_NEEDED, [])
         now = at(2026, 3, 20, 12)
         add(med, now - timedelta(days=2), by="person.guest")
-        people = prn_people(med, now, [self.SAM])
-        assert [p["person"] for p in people] == [self.SAM, "person.guest"]
+        people = prn_people(med, now, [self.JORDAN])
+        assert [p["person"] for p in people] == [self.JORDAN, "person.guest"]
 
 
 class TestRecentSlots:

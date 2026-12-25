@@ -156,7 +156,20 @@ The integration includes a dedicated web panel accessible at `/medication_tracke
 - **Medications**: a card per medication with its schedule, next dose, supply bar and adherence, plus Edit, History (log or delete past doses) and Refill
 - **Insights**: 7- and 30-day adherence, streaks, and a 30-day calendar strip per medication. Tap a day in the strip to log its missed doses as taken or skipped. As-needed medications show how often they were taken, and by whom
 - **Live updates**: the panel listens to the integration directly, so changes show up instantly
-- Follows your Home Assistant theme, including dark mode, and works on phones
+- Follows your Home Assistant theme, including dark mode. On phones the tabs move to the bottom of the screen
+- Back (browser or Android gesture) closes the open dialog or returns to the previous view. After 5 minutes without use the panel returns to Today
+
+### Screenshots
+
+All data shown is made up.
+
+![Today on a desktop](docs/images/overview-desktop.png)
+
+| Today (phone) | Insights (phone, dark) | Adding a medication |
+|---|---|---|
+| ![Today on a phone with tabs at the bottom](docs/images/overview-phone.png) | ![Insights in dark mode](docs/images/insights-phone-dark.png) | ![The add medication form](docs/images/editor-phone.png) |
+
+![Medications on a desktop](docs/images/medications-desktop.png)
 
 ### Accessing the Panel:
 1. Add "Medication Tracker" to your sidebar via Settings → Dashboards → Add to sidebar
@@ -184,9 +197,9 @@ Go to **Settings → Devices & services → Medication Tracker → Configure** a
 | `monthly` | Once a month on the day of the start date (clamped to the end of short months) |
 | `as_needed` | No schedule. Optional `max_doses_per_day` (rolling 24 hours) and `min_hours_between` limits |
 
-**Assigning medications to people:** set **For** in the editor (or `person: person.kenzi` on `add_medication` / `update_medication`, `""` to clear) to make a medication someone's. Once any medication is assigned, the panel shows a filter (Everyone, or one person), which starts on the person linked to the logged-in user and is remembered per browser. Filtering to a person shows their medications plus the shared ones. The status sensor gets a `person` attribute for automations.
+**Assigning medications to people:** set **For** in the editor (or `person: person.alex` on `add_medication` / `update_medication`, `""` to clear) to make a medication someone's. Once any medication is assigned, the panel shows a filter (Everyone, or one person), which starts on the person linked to the logged-in user and is remembered per browser. Filtering to a person shows their medications plus the shared ones. The status sensor gets a `person` attribute for automations.
 
-**Notifications per medication:** under Configure you pick the default phones. In a medication's editor you can turn its dose reminders and its low-stock alert on or off, and pick which phones get each. With no phones picked it uses the defaults. The services take the same settings: `reminder_targets` and `low_supply_targets` (lists of notify services such as `mobile_app_kenzis_phone`) and `low_supply_alerts`.
+**Notifications per medication:** under Configure you pick the default phones. In a medication's editor you can turn its dose reminders and its low-stock alert on or off, and pick which phones get each. With no phones picked it uses the defaults. The services take the same settings: `reminder_targets` and `low_supply_targets` (lists of notify services such as `mobile_app_alexs_phone`) and `low_supply_alerts`.
 
 **Who took it (as-needed):** for shared medications like cold medicine, the panel shows a chip for each Home Assistant person, defaulting to the person linked to the logged-in user. Each dose records who took it, and the limits are counted per person. A dose with no person recorded (for example from the Take button entity) counts toward everyone's limits, to stay on the safe side.
 
@@ -253,7 +266,7 @@ Mark a medication as taken.
 **Parameters:**
 - `medication_id`: ID of the medication
 - `datetime` (optional): when it was taken, for logging a dose afterwards. Defaults to now
-- `taken_by` (optional): the person who took it, for example `person.sam`. As-needed limits are then counted per person
+- `taken_by` (optional): the person who took it, for example `person.jordan`. As-needed limits are then counted per person
 
 ### `medication_tracker.skip_medication`
 Mark a medication as skipped.
@@ -273,7 +286,7 @@ Add a new medication to track.
 - `start_date`: Optional start date (when to begin taking the medication)
 - `end_date`: Optional end date (when to stop taking the medication)
 - `notes`: Optional notes
-- `person`: Optional person this medication is for, e.g. `person.kenzi`. Leave out for a shared medication
+- `person`: Optional person this medication is for, e.g. `person.alex`. Leave out for a shared medication
 
 ### `medication_tracker.update_medication`
 Update an existing medication's details.
@@ -301,7 +314,7 @@ Remove a medication from tracking.
 2. Restart Home Assistant
 3. Go to Settings → Devices & Services → Add Integration
 4. Search for "Medication Tracker" and add it
-5. Access the web panel at `/medication-tracker-panel` or add it to your sidebar
+5. Access the web panel at `/medication_tracker` or add it to your sidebar
 
 ## Configuration
 

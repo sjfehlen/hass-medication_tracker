@@ -1,9 +1,16 @@
+v1.8.0
+- BUGFIX: The browser or Android back gesture now moves back inside the panel (closing a dialog first) instead of jumping to another Home Assistant page. A back arrow shows in the header away from Today
+- The panel returns to Today after 5 minutes without use, unless a form has unsaved changes. Within 5 minutes it reopens on the last view
+- On phones the Today / Medications / Insights tabs sit at the bottom
+- BUGFIX: The toast message was squeezed into half the screen width on phones
+- Larger touch targets on phones; the 30-day strip wraps into two rows; the header uses Home Assistant's menu button
+
 v1.7.0
 - FEATURE: Assign a medication to a person (or leave it shared) from the editor's new "For" field, or with the person field on add_medication / update_medication
 - FEATURE: Person filter in the panel (Everyone or one person), defaulting to the person linked to the logged-in user. Shared medications always show
 - FEATURE: An assigned medication shows its person's name when viewing everyone; an assigned as-needed medication is logged for its person without asking
 - The status sensor gains a person attribute for assigned medications
-- FEATURE: Each medication can pick its own phones for dose reminders, e.g. Kenzi's medications remind only Kenzi's phone. No phones picked uses the default phones from Configure
+- FEATURE: Each medication can pick its own phones for dose reminders, e.g. Alex's medications remind only Alex's phone. No phones picked uses the default phones from Configure
 - FEATURE: Low-stock alerts can be turned on or off per medication, with their own phones. The Configure option is now the default for medications that haven't chosen
 - Reminders now work for medications with their own phones even when no default phones are set
 
